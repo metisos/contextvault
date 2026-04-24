@@ -230,7 +230,16 @@ class Filesystem:
                 obj.get("content", ""),
                 " ".join(obj.get("tags", []) or []),
             ]).lower()
-            score = sum(haystack.count(t) for t in q_terms)
+            score = 0.0
+            for t in q_terms:
+                tf = haystack.count(t)
+                if tf > 0:
+                    score += tf
+                elif len(t) >= 6:
+                    # Fallback: a shorter stem, weighted lower, only when the
+                    # full term isn't present. Lets "authentication" match
+                    # documents that only mention "auth".
+                    score += 0.7 * haystack.count(t[:4])
             if score > 0:
                 scored.append((score, oid))
         scored.sort(reverse=True, key=lambda x: x[0])
