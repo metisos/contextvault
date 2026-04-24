@@ -133,14 +133,16 @@ def _serialize(obj):
     vs = obj.get("versions")
     if vs:
         meta["versions"] = _compress_ts(_compact_versions(vs))
-    # Strip the H1 title line from the body; metadata already carries `title`.
-    # Reconstructed on read. If the body doesn't start with "# title\n\n",
-    # leave it alone.
+    # Strip redundant body sections that mirror metadata. Reconstruct on read.
     body = obj.get("content", "")
     title = obj.get("title", "")
     title_line = f"# {title}\n\n" if title else ""
     if title_line and body.startswith(title_line):
         body = body[len(title_line):]
+    tags_str = ", ".join(obj.get("tags", []) or [])
+    kw_block = f"## Keywords\n{tags_str}\n" if tags_str else ""
+    if kw_block and body.endswith(kw_block):
+        body = body[: -len(kw_block)]
     body = _normalize_body(body)
     yaml_text = yaml.safe_dump(
         meta,
@@ -185,8 +187,14 @@ def _deserialize(text, object_id=None):
     if object_id is not None:
         obj["id"] = object_id
         obj["domain"] = object_id.split("/", 1)[0] if "/" in object_id else object_id
-    # Reconstruct the H1 title line on the body (mirrors _serialize).
+    # Reconstruct the stripped sections (mirrors _serialize).
     body_text = _normalize_body(body)
+    tags_str = ", ".join(obj.get("tags", []) or [])
+    # Re-append keywords block only if the body doesn't already contain one
+    # (F5-style bodies keep "## Keywords" mid-body with Filler after it, so
+    # we must not double it up).
+    if tags_str and "## Keywords" not in body_text:
+        body_text = body_text.rstrip("\n") + "\n\n## Keywords\n" + tags_str + "\n"
     title = obj.get("title", "")
     if title:
         body_text = f"# {title}\n\n" + body_text
