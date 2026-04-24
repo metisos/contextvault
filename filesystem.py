@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 
 
 class Filesystem:
     def __init__(self, root_dir):
         self.root = pathlib.Path(root_dir)
         self.root.mkdir(parents=True, exist_ok=True)
+        self._objects = {}
 
     # --- Core I/O -----------------------------------------------------------
 
@@ -66,13 +68,27 @@ class Filesystem:
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("w") as f:
             json.dump(obj, f, indent=2, sort_keys=True)
+        self._objects[object_id] = obj
         return True
 
     # --- Retrieval ----------------------------------------------------------
 
     def retrieve(self, query, k=5, actor="system"):
-        # No index, no retrieval.
-        return []
+        q_terms = [t.lower() for t in re.findall(r"\w+", query) if len(t) > 2]
+        if not q_terms:
+            return []
+        scored = []
+        for oid, obj in self._objects.items():
+            haystack = " ".join([
+                obj.get("title", ""),
+                obj.get("content", ""),
+                " ".join(obj.get("tags", []) or []),
+            ]).lower()
+            score = sum(haystack.count(t) for t in q_terms)
+            if score > 0:
+                scored.append((score, oid))
+        scored.sort(reverse=True, key=lambda x: x[0])
+        return [oid for _, oid in scored[:k]]
 
     # --- Tiers --------------------------------------------------------------
 
