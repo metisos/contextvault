@@ -48,9 +48,10 @@ def _serialize(obj):
     body = _normalize_body(obj.get("content", ""))
     yaml_text = yaml.safe_dump(
         meta,
-        default_flow_style=False,
+        default_flow_style=None,
         sort_keys=True,
         allow_unicode=True,
+        width=200,
     )
     return _FM_SEP + yaml_text + _FM_SEP + body
 
