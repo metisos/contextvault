@@ -355,16 +355,54 @@ Gap experiments (reverted, no score entry): 8, 10, 11, 16, 19, 20. Details in §
 
 ---
 
-## 10. What isn't here yet
+## 10. Next phase: does the format *matter* at scale?
 
-Listed in order of likely research value:
+This experiment proved the format works — internal consistency, round-trip fidelity, precision@5 against a synthetic 50-object corpus. The next experiment has to prove the format **matters**: does tier-aware retrieval on this filesystem produce measurably better agent outcomes than flat retrieval? If it doesn't, the tier engine (and much of the complexity here) should be ripped out.
 
-1. **Larger and more varied corpus.** This run used 50 objects with relatively uniform structure. A corpus with skewed domain sizes, adversarial tag collisions, and much longer content would stress-test the retrieval and tier machinery harder.
-2. **Alternative retrieval strategies.** BM25 proper, embedding-based with a local model, or multi-hop graph scoring were not tested. TF-IDF alone was tested and was a no-op on this corpus (experiment 19).
-3. **Tier decay curves.** The current promotion threshold (5 accesses) and TTL (50 ticks) are single values. Exponential decay, half-life-based promotion, and multi-level access counters are all untested variants.
-4. **Dual representation beyond elision.** The current format is already human-editable (open it in any text editor and edit the YAML or the markdown body). A stronger form of dual representation would let the same file be consumed by a typed agent interface without any parsing — e.g., JSON-LD-style typed metadata, or an explicit schema reference.
-5. **100+ experiments.** We ran 28. The PRD target was 100+. The last several experiments were producing diminishing returns (+0.003 to +0.005 each), so the marginal research signal is lower; but formally the PRD bar has not been cleared on experiment count.
+Two things change for the next phase:
+
+### 10.1 Scale the corpus to 500 objects with realistic access patterns
+
+The 50-object corpus was uniform-enough that several winning tricks may be overfit to it:
+
+- **Default-value elision (§3.3, experiment 25)** assumes 100% of objects share the same `version` and `answer_field` defaults. At 500 objects with natural variance, that assumption weakens; the trick could become net-neutral or regressive. Worth predicting in advance which current wins will survive the scale jump.
+- **Access patterns were synthetic** — tier promotion/demotion was tested against tasks that generate exactly 5 accesses or exactly 100 idle ticks. Under Zipfian real-world access (a few hot objects, long tail of cold), the promotion threshold of 5 and TTL of 50 are arbitrary and likely wrong.
+- **Retrieval was tested against 10 probe queries with known targets.** At 500 objects, the top-5 result set has to pick from a 100× larger space. Noise accumulates; current substring-plus-graph-boost may or may not hold up.
+
+Corpus generation for phase 2 needs: skewed domain sizes (power-law, not the current uniform 8/15/10/7/10), adversarial tag collisions, longer content per object, and simulated access traces (Zipfian over a fixed time window) that drive the tier engine through realistic promotion/demotion cycles rather than the exact thresholds baked into tasks.
+
+### 10.2 Replace precision@5 with end-to-end agent task correctness
+
+The current retrieval-precision metric asks: "did `fs.retrieve(query)` return the expected object IDs in the top-5?" That's a component test. The real question is: **given an agent with this filesystem as its context store, does it correctly answer business questions drawn from the corpus?**
+
+The new eval harness:
+
+- A suite of ~50 business questions with ground-truth answers, each answerable from one or more objects in the corpus (e.g. "what's our PTO accrual rate?", "which ADR drove the Q3 caching change?", "who last modified the GDPR checklist and when?").
+- An LLM agent (Claude via the Anthropic API) with tool access to `fs.retrieve`, `fs.read_object`, `fs.get_versions`, etc. — the same API contract in §8.
+- Per-question scoring: exact-match where possible, rubric-based or LLM-judge where the answer is prose.
+- **The comparison is A/B, not benchmarking.** Run the same agent, same questions, same corpus, against two filesystem configurations: (a) current tier-aware retrieval, (b) flat retrieval with tiers disabled. The delta in task correctness is the experiment's result. If it's under ~5 percentage points, the tier engine doesn't earn its complexity.
+
+### 10.3 The ratchet rule has to change
+
+Agent task correctness is stochastic: an LLM's answer varies run-to-run. Each configuration needs multiple trials (probably 5–10) to produce a stable mean, and the harness needs to report variance, not just a point score. The "keep if score improved" rule becomes "keep if mean improved by more than 1 standard error" — otherwise the loop will commit to noise.
+
+This also means the 3-minute-per-experiment budget from Karpathy's pattern no longer applies cleanly; each experiment now involves ~50 × 10 = 500 LLM calls per condition. Budget in minutes/experiment is still fine, but now it's bounded by API throughput rather than local CPU.
+
+### 10.4 What would make the result compelling
+
+The headline finding Christian is after: **"tier-aware retrieval produces X% better agent outcomes than flat retrieval at 500-object scale, across N business tasks, with p < 0.05."** That sentence either lands in the Cultivation Capital deck or it doesn't. The current experiment earned the right to run it — it established that the format, tiers, and retrieval all work end-to-end on a toy corpus. Phase 2 is whether any of it *matters*.
 
 ---
 
-*This document was produced after 27 autoresearch experiments run under the ratchet protocol specified in `prd.md`. Every claim in the Design Decisions and Why YAML Won sections is grounded in a kept-or-reverted measurement; the supporting log is at `results/log.jsonl`, and the reference implementation is at `filesystem.py`.*
+## 11. Other open questions (secondary to §10)
+
+Listed in order of likely research value, below the phase-2 work:
+
+1. **Alternative retrieval strategies.** BM25 proper, embedding-based with a local model, or multi-hop graph scoring were not tested. TF-IDF alone was tested and was a no-op on this corpus (experiment 19). Any of these could change the answer in §10.2.
+2. **Tier decay curves.** The current promotion threshold (5 accesses) and TTL (50 ticks) are single values. Exponential decay, half-life-based promotion, and multi-level access counters are all untested variants. Becomes load-bearing under realistic access patterns in §10.1.
+3. **Dual representation beyond elision.** The current format is already human-editable (open it in any text editor and edit the YAML or the markdown body). A stronger form of dual representation would let the same file be consumed by a typed agent interface without any parsing — e.g., JSON-LD-style typed metadata, or an explicit schema reference.
+4. **100+ experiments.** We ran 28 on the 50-object corpus. The PRD target was 100+. The last several experiments were producing diminishing returns (+0.003 to +0.005 each), so the marginal research signal on this corpus is low; continuing to grind here is lower-value than executing §10.
+
+---
+
+*This document was produced after 27 autoresearch experiments run under the ratchet protocol specified in `prd.md`. Every claim in the Design Decisions and Why YAML Won sections is grounded in a kept-or-reverted measurement; the supporting log is at `results/log.jsonl`, and the reference implementation is at `filesystem.py`. Section 10 specifies the next experiment, where the question shifts from "does the format work?" to "does the format matter?"*
