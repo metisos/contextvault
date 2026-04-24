@@ -170,4 +170,10 @@ class Filesystem:
     # --- Merge --------------------------------------------------------------
 
     def merge(self, object_id, edits_a, edits_b):
-        return None
+        base = self.read_object(object_id)
+        if base is None:
+            return None
+        merged = dict(base)
+        merged.update(edits_a or {})
+        merged.update(edits_b or {})
+        return merged
