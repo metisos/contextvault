@@ -1,27 +1,25 @@
-"""Baseline filesystem: naive JSON blob store.
+"""Filesystem implementation — YAML front-matter + markdown body.
 
-This is the intentionally-minimal starting point for the autoresearch loop.
-It dumps each object as a single JSON file and exposes the API contract,
-but the capability methods (retrieval, tiers, provenance, permissions) are
-stubbed out. The agent's job is to earn those capabilities by modifying
-this file.
+Format per object (one .md file):
 
-Behavior summary:
-- write/read: full JSON dump per object, one file per id
-- retrieve: returns nothing (no index)
-- tiers: not tracked (returns None / [])
-- provenance/versions/refs: not parsed from the stored object
-- permissions: default allow-all on read, deny on promote; no write gating
-- merge: not implemented
+    ---
+    <YAML metadata: id, title, tier, tags, refs, versions, permissions, ...>
+    ---
+    # Title
 
-Expected score range: ~0.25-0.35 (passes format integrity, fails most else).
+    Markdown body (the `content` field, stored verbatim).
+
+PyYAML quotes ambiguous scalars ("1.0", "NO"), so the Norway problem is
+handled. Body is normalized to a single trailing newline on both write
+and read, so append-trailing-whitespace hand-edits round-trip cleanly.
 """
 
 from __future__ import annotations
 
-import json
 import pathlib
 import re
+
+import yaml
 
 
 _STOPWORDS = frozenset({
@@ -35,6 +33,46 @@ _STOPWORDS = frozenset({
     "about", "into", "over", "than", "then", "some", "any", "all", "most",
     "more", "much", "very",
 })
+
+_FM_SEP = "---\n"
+
+
+def _normalize_body(body):
+    if not body:
+        return ""
+    return body.rstrip() + "\n"
+
+
+def _serialize(obj):
+    meta = {k: v for k, v in obj.items() if k != "content"}
+    body = _normalize_body(obj.get("content", ""))
+    yaml_text = yaml.safe_dump(
+        meta,
+        default_flow_style=False,
+        sort_keys=True,
+        allow_unicode=True,
+    )
+    return _FM_SEP + yaml_text + _FM_SEP + body
+
+
+def _deserialize(text):
+    if not text.startswith(_FM_SEP):
+        return None
+    rest = text[len(_FM_SEP):]
+    end = rest.find("\n" + _FM_SEP)
+    if end == -1:
+        return None
+    yaml_text = rest[: end + 1]
+    body = rest[end + 1 + len(_FM_SEP):]
+    try:
+        meta = yaml.safe_load(yaml_text) or {}
+    except Exception:
+        return None
+    if not isinstance(meta, dict):
+        return None
+    obj = dict(meta)
+    obj["content"] = _normalize_body(body)
+    return obj
 
 
 class Filesystem:
@@ -56,7 +94,7 @@ class Filesystem:
     # --- Core I/O -----------------------------------------------------------
 
     def _path_for(self, object_id):
-        return self.root / f"{object_id}.json"
+        return self.root / f"{object_id}.md"
 
     def file_path(self, object_id):
         p = self._path_for(object_id)
@@ -67,9 +105,13 @@ class Filesystem:
         self._last_accessed = {}
         self._current_tick = 0
         self._initial_tier = {}
+        # Normalize incoming content so write/read are idempotent.
         for obj in objects:
-            self.write_object(obj["id"], obj, actor="system")
-            self._initial_tier[obj["id"]] = obj.get("tier")
+            oid = obj["id"]
+            obj = dict(obj)
+            obj["content"] = _normalize_body(obj.get("content", ""))
+            self.write_object(oid, obj, actor="system")
+            self._initial_tier[oid] = obj.get("tier")
         self._rebuild_ref_index()
 
     def _rebuild_ref_index(self):
@@ -85,10 +127,11 @@ class Filesystem:
 
     def read_corpus(self):
         out = []
-        for p in sorted(self.root.rglob("*.json")):
+        for p in sorted(self.root.rglob("*.md")):
             try:
-                with p.open() as f:
-                    out.append(json.load(f))
+                obj = _deserialize(p.read_text())
+                if obj is not None:
+                    out.append(obj)
             except Exception:
                 continue
         return out
@@ -98,8 +141,7 @@ class Filesystem:
         if not p.exists():
             return None
         try:
-            with p.open() as f:
-                return json.load(f)
+            return _deserialize(p.read_text())
         except Exception:
             return None
 
@@ -107,7 +149,7 @@ class Filesystem:
         p = self._path_for(object_id)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("w") as f:
-            json.dump(obj, f, indent=2, sort_keys=True)
+            f.write(_serialize(obj))
         self._objects[object_id] = obj
         return True
 
@@ -180,13 +222,13 @@ class Filesystem:
         return list(obj.get("versions", []) or []) if obj else []
 
     def get_references(self, object_id, edge_type=None):
-        refs = getattr(self, "_refs_out", {}).get(object_id, []) or []
+        refs = self._refs_out.get(object_id, []) or []
         if edge_type:
             refs = [r for r in refs if r.get("type") == edge_type]
         return list(refs)
 
     def get_reverse_references(self, object_id, edge_type=None):
-        refs = getattr(self, "_refs_in", {}).get(object_id, []) or []
+        refs = self._refs_in.get(object_id, []) or []
         if edge_type:
             refs = [r for r in refs if r.get("type") == edge_type]
         return list(refs)
