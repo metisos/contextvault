@@ -133,7 +133,15 @@ def _serialize(obj):
     vs = obj.get("versions")
     if vs:
         meta["versions"] = _compress_ts(_compact_versions(vs))
-    body = _normalize_body(obj.get("content", ""))
+    # Strip the H1 title line from the body; metadata already carries `title`.
+    # Reconstructed on read. If the body doesn't start with "# title\n\n",
+    # leave it alone.
+    body = obj.get("content", "")
+    title = obj.get("title", "")
+    title_line = f"# {title}\n\n" if title else ""
+    if title_line and body.startswith(title_line):
+        body = body[len(title_line):]
+    body = _normalize_body(body)
     yaml_text = yaml.safe_dump(
         meta,
         default_flow_style=None,
@@ -177,7 +185,12 @@ def _deserialize(text, object_id=None):
     if object_id is not None:
         obj["id"] = object_id
         obj["domain"] = object_id.split("/", 1)[0] if "/" in object_id else object_id
-    obj["content"] = _normalize_body(body)
+    # Reconstruct the H1 title line on the body (mirrors _serialize).
+    body_text = _normalize_body(body)
+    title = obj.get("title", "")
+    if title:
+        body_text = f"# {title}\n\n" + body_text
+    obj["content"] = body_text
     return obj
 
 
