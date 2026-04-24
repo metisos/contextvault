@@ -43,8 +43,11 @@ def _normalize_body(body):
     return body.rstrip() + "\n"
 
 
+_REDUNDANT_KEYS = {"content", "id", "domain"}
+
+
 def _serialize(obj):
-    meta = {k: v for k, v in obj.items() if k != "content"}
+    meta = {k: v for k, v in obj.items() if k not in _REDUNDANT_KEYS}
     body = _normalize_body(obj.get("content", ""))
     yaml_text = yaml.safe_dump(
         meta,
@@ -56,7 +59,7 @@ def _serialize(obj):
     return _FM_SEP + yaml_text + _FM_SEP + body
 
 
-def _deserialize(text):
+def _deserialize(text, object_id=None):
     if not text.startswith(_FM_SEP):
         return None
     rest = text[len(_FM_SEP):]
@@ -72,6 +75,9 @@ def _deserialize(text):
     if not isinstance(meta, dict):
         return None
     obj = dict(meta)
+    if object_id is not None:
+        obj["id"] = object_id
+        obj["domain"] = object_id.split("/", 1)[0] if "/" in object_id else object_id
     obj["content"] = _normalize_body(body)
     return obj
 
@@ -126,11 +132,15 @@ class Filesystem:
                     {"source": oid, "type": r["type"]}
                 )
 
+    def _id_from_path(self, p):
+        rel = p.relative_to(self.root).with_suffix("")
+        return str(rel)
+
     def read_corpus(self):
         out = []
         for p in sorted(self.root.rglob("*.md")):
             try:
-                obj = _deserialize(p.read_text())
+                obj = _deserialize(p.read_text(), object_id=self._id_from_path(p))
                 if obj is not None:
                     out.append(obj)
             except Exception:
@@ -142,7 +152,7 @@ class Filesystem:
         if not p.exists():
             return None
         try:
-            return _deserialize(p.read_text())
+            return _deserialize(p.read_text(), object_id=object_id)
         except Exception:
             return None
 
