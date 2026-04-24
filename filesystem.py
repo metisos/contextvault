@@ -25,10 +25,20 @@ import re
 
 
 class Filesystem:
+    _TIER_ORDER = ["L1", "L2", "L3"]
+    PROMOTION_THRESHOLD = 5
+    DEMOTION_TTL = 50
+
     def __init__(self, root_dir):
         self.root = pathlib.Path(root_dir)
         self.root.mkdir(parents=True, exist_ok=True)
         self._objects = {}
+        self._refs_out = {}
+        self._refs_in = {}
+        self._initial_tier = {}
+        self._access_counts = {}
+        self._last_accessed = {}
+        self._current_tick = 0
 
     # --- Core I/O -----------------------------------------------------------
 
@@ -40,8 +50,13 @@ class Filesystem:
         return str(p) if p.exists() else None
 
     def write_corpus(self, objects):
+        self._access_counts = {}
+        self._last_accessed = {}
+        self._current_tick = 0
+        self._initial_tier = {}
         for obj in objects:
             self.write_object(obj["id"], obj, actor="system")
+            self._initial_tier[obj["id"]] = obj.get("tier")
         self._rebuild_ref_index()
 
     def _rebuild_ref_index(self):
@@ -105,16 +120,30 @@ class Filesystem:
     # --- Tiers --------------------------------------------------------------
 
     def list_by_tier(self, tier):
-        return [oid for oid, obj in self._objects.items() if obj.get("tier") == tier]
+        return [oid for oid in self._objects if self.get_tier(oid) == tier]
 
     def get_tier(self, object_id):
-        obj = self._objects.get(object_id)
-        return obj.get("tier") if obj else None
+        if object_id not in self._objects:
+            return None
+        base = self._initial_tier.get(object_id, self._objects[object_id].get("tier"))
+        if base == "L4" or base not in self._TIER_ORDER:
+            return base
+        idx = self._TIER_ORDER.index(base)
+        accesses = self._access_counts.get(object_id, 0)
+        idle = self._current_tick - self._last_accessed.get(object_id, 0)
+        if accesses >= self.PROMOTION_THRESHOLD and idx > 0:
+            idx -= 1
+        elif idle > self.DEMOTION_TTL and idx < len(self._TIER_ORDER) - 1:
+            idx += 1
+        return self._TIER_ORDER[idx]
 
     def access(self, object_id, actor="system"):
+        self._access_counts[object_id] = self._access_counts.get(object_id, 0) + 1
+        self._last_accessed[object_id] = self._current_tick
         return self.read_object(object_id)
 
     def tick(self, ticks=1):
+        self._current_tick += ticks
         return None
 
     def expand_summary(self, object_id):
