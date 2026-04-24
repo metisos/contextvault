@@ -43,8 +43,32 @@ def _normalize_body(body):
     return body.rstrip() + "\n"
 
 
-_REDUNDANT_KEYS = {"content", "id", "domain"}
+_REDUNDANT_KEYS = {"content", "id", "domain", "permissions"}
 _TS_MIDNIGHT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T00:00:00(?:\+00:00|Z)?$")
+
+
+def _compact_perms(perms):
+    readers, writers = [], []
+    for actor, modes in (perms or {}).items():
+        if (modes or {}).get("read"):
+            readers.append(actor)
+        if (modes or {}).get("write"):
+            writers.append(actor)
+    out = {}
+    if readers:
+        out["r"] = sorted(readers)
+    if writers:
+        out["w"] = sorted(writers)
+    return out
+
+
+def _expand_perms(compact):
+    perms = {}
+    for a in (compact or {}).get("r", []) or []:
+        perms.setdefault(a, {"read": False, "write": False})["read"] = True
+    for a in (compact or {}).get("w", []) or []:
+        perms.setdefault(a, {"read": False, "write": False})["write"] = True
+    return perms
 
 
 def _compress_ts(value):
@@ -65,6 +89,9 @@ def _serialize(obj):
         for k, v in obj.items()
         if k not in _REDUNDANT_KEYS and not (v == [] or v == {})
     }
+    compact = _compact_perms(obj.get("permissions"))
+    if compact:
+        meta["perms"] = compact
     body = _normalize_body(obj.get("content", ""))
     yaml_text = yaml.safe_dump(
         meta,
@@ -92,6 +119,9 @@ def _deserialize(text, object_id=None):
     if not isinstance(meta, dict):
         return None
     obj = dict(meta)
+    # Expand compact permissions back to the nested shape callers expect.
+    if "perms" in obj:
+        obj["permissions"] = _expand_perms(obj.pop("perms"))
     # Re-hydrate fields that may have been elided because they were empty.
     for k in ("refs", "versions", "access_log"):
         obj.setdefault(k, [])
