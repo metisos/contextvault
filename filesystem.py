@@ -71,6 +71,37 @@ def _expand_perms(compact):
     return perms
 
 
+def _compact_access_log(log):
+    return [[e.get("actor"), e.get("mode"), e.get("timestamp")] for e in (log or [])]
+
+
+def _expand_access_log(compact):
+    out = []
+    for t in compact or []:
+        if isinstance(t, list) and len(t) >= 3:
+            out.append({"actor": t[0], "mode": t[1], "timestamp": t[2]})
+        elif isinstance(t, dict):
+            out.append(t)
+    return out
+
+
+def _compact_versions(versions):
+    return [
+        [v.get("version"), v.get("author"), v.get("timestamp"), v.get("summary")]
+        for v in (versions or [])
+    ]
+
+
+def _expand_versions(compact):
+    out = []
+    for t in compact or []:
+        if isinstance(t, list) and len(t) >= 4:
+            out.append({"version": t[0], "author": t[1], "timestamp": t[2], "summary": t[3]})
+        elif isinstance(t, dict):
+            out.append(t)
+    return out
+
+
 def _compress_ts(value):
     if isinstance(value, str):
         m = _TS_MIDNIGHT_RE.match(value)
@@ -87,11 +118,19 @@ def _serialize(obj):
     meta = {
         k: _compress_ts(v)
         for k, v in obj.items()
-        if k not in _REDUNDANT_KEYS and not (v == [] or v == {})
+        if k not in _REDUNDANT_KEYS
+        and k not in ("access_log", "versions")
+        and not (v == [] or v == {})
     }
     compact = _compact_perms(obj.get("permissions"))
     if compact:
         meta["perms"] = compact
+    al = obj.get("access_log")
+    if al:
+        meta["access_log"] = _compress_ts(_compact_access_log(al))
+    vs = obj.get("versions")
+    if vs:
+        meta["versions"] = _compress_ts(_compact_versions(vs))
     body = _normalize_body(obj.get("content", ""))
     yaml_text = yaml.safe_dump(
         meta,
@@ -122,6 +161,11 @@ def _deserialize(text, object_id=None):
     # Expand compact permissions back to the nested shape callers expect.
     if "perms" in obj:
         obj["permissions"] = _expand_perms(obj.pop("perms"))
+    # Expand positional access_log / versions back to dicts.
+    if "access_log" in obj:
+        obj["access_log"] = _expand_access_log(obj["access_log"])
+    if "versions" in obj:
+        obj["versions"] = _expand_versions(obj["versions"])
     # Re-hydrate fields that may have been elided because they were empty.
     for k in ("refs", "versions", "access_log"):
         obj.setdefault(k, [])
