@@ -62,7 +62,8 @@ def _compress_ts(value):
 def _serialize(obj):
     meta = {
         k: _compress_ts(v)
-        for k, v in obj.items() if k not in _REDUNDANT_KEYS
+        for k, v in obj.items()
+        if k not in _REDUNDANT_KEYS and not (v == [] or v == {})
     }
     body = _normalize_body(obj.get("content", ""))
     yaml_text = yaml.safe_dump(
@@ -91,6 +92,9 @@ def _deserialize(text, object_id=None):
     if not isinstance(meta, dict):
         return None
     obj = dict(meta)
+    # Re-hydrate fields that may have been elided because they were empty.
+    for k in ("refs", "versions", "access_log"):
+        obj.setdefault(k, [])
     if object_id is not None:
         obj["id"] = object_id
         obj["domain"] = object_id.split("/", 1)[0] if "/" in object_id else object_id
