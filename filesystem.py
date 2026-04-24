@@ -105,10 +105,11 @@ class Filesystem:
     # --- Tiers --------------------------------------------------------------
 
     def list_by_tier(self, tier):
-        return []
+        return [oid for oid, obj in self._objects.items() if obj.get("tier") == tier]
 
     def get_tier(self, object_id):
-        return None
+        obj = self._objects.get(object_id)
+        return obj.get("tier") if obj else None
 
     def access(self, object_id, actor="system"):
         return self.read_object(object_id)
