@@ -42,6 +42,18 @@ class Filesystem:
     def write_corpus(self, objects):
         for obj in objects:
             self.write_object(obj["id"], obj, actor="system")
+        self._rebuild_ref_index()
+
+    def _rebuild_ref_index(self):
+        self._refs_out = {}
+        self._refs_in = {}
+        for oid, obj in self._objects.items():
+            refs = obj.get("refs", []) or []
+            self._refs_out[oid] = list(refs)
+            for r in refs:
+                self._refs_in.setdefault(r["target"], []).append(
+                    {"source": oid, "type": r["type"]}
+                )
 
     def read_corpus(self):
         out = []
@@ -105,21 +117,33 @@ class Filesystem:
         return None
 
     def expand_summary(self, object_id):
-        return None
+        obj = self._objects.get(object_id)
+        if not obj or obj.get("tier") != "L4":
+            return None
+        constituents = obj.get("constituents", []) or []
+        return [self._objects[c] for c in constituents if c in self._objects]
 
     # --- Provenance, versions, refs -----------------------------------------
 
     def get_provenance(self, object_id):
-        return []
+        obj = self._objects.get(object_id)
+        return list(obj.get("access_log", []) or []) if obj else []
 
     def get_versions(self, object_id):
-        return []
+        obj = self._objects.get(object_id)
+        return list(obj.get("versions", []) or []) if obj else []
 
     def get_references(self, object_id, edge_type=None):
-        return []
+        refs = getattr(self, "_refs_out", {}).get(object_id, []) or []
+        if edge_type:
+            refs = [r for r in refs if r.get("type") == edge_type]
+        return list(refs)
 
     def get_reverse_references(self, object_id, edge_type=None):
-        return []
+        refs = getattr(self, "_refs_in", {}).get(object_id, []) or []
+        if edge_type:
+            refs = [r for r in refs if r.get("type") == edge_type]
+        return list(refs)
 
     # --- Permissions --------------------------------------------------------
 
