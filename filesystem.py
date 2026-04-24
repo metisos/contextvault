@@ -1,0 +1,127 @@
+"""Baseline filesystem: naive JSON blob store.
+
+This is the intentionally-minimal starting point for the autoresearch loop.
+It dumps each object as a single JSON file and exposes the API contract,
+but the capability methods (retrieval, tiers, provenance, permissions) are
+stubbed out. The agent's job is to earn those capabilities by modifying
+this file.
+
+Behavior summary:
+- write/read: full JSON dump per object, one file per id
+- retrieve: returns nothing (no index)
+- tiers: not tracked (returns None / [])
+- provenance/versions/refs: not parsed from the stored object
+- permissions: default allow-all on read, deny on promote; no write gating
+- merge: not implemented
+
+Expected score range: ~0.25-0.35 (passes format integrity, fails most else).
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+
+
+class Filesystem:
+    def __init__(self, root_dir):
+        self.root = pathlib.Path(root_dir)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    # --- Core I/O -----------------------------------------------------------
+
+    def _path_for(self, object_id):
+        return self.root / f"{object_id}.json"
+
+    def file_path(self, object_id):
+        p = self._path_for(object_id)
+        return str(p) if p.exists() else None
+
+    def write_corpus(self, objects):
+        for obj in objects:
+            self.write_object(obj["id"], obj, actor="system")
+
+    def read_corpus(self):
+        out = []
+        for p in sorted(self.root.rglob("*.json")):
+            try:
+                with p.open() as f:
+                    out.append(json.load(f))
+            except Exception:
+                continue
+        return out
+
+    def read_object(self, object_id):
+        p = self._path_for(object_id)
+        if not p.exists():
+            return None
+        try:
+            with p.open() as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    def write_object(self, object_id, obj, actor="system"):
+        p = self._path_for(object_id)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("w") as f:
+            json.dump(obj, f, indent=2, sort_keys=True)
+        return True
+
+    # --- Retrieval ----------------------------------------------------------
+
+    def retrieve(self, query, k=5, actor="system"):
+        # No index, no retrieval.
+        return []
+
+    # --- Tiers --------------------------------------------------------------
+
+    def list_by_tier(self, tier):
+        return []
+
+    def get_tier(self, object_id):
+        return None
+
+    def access(self, object_id, actor="system"):
+        return self.read_object(object_id)
+
+    def tick(self, ticks=1):
+        return None
+
+    def expand_summary(self, object_id):
+        return None
+
+    # --- Provenance, versions, refs -----------------------------------------
+
+    def get_provenance(self, object_id):
+        return []
+
+    def get_versions(self, object_id):
+        return []
+
+    def get_references(self, object_id, edge_type=None):
+        return []
+
+    def get_reverse_references(self, object_id, edge_type=None):
+        return []
+
+    # --- Permissions --------------------------------------------------------
+
+    def can_read(self, actor, object_id):
+        # Naive default: allow-all reads.
+        return True
+
+    def can_write(self, actor, object_id):
+        # Naive default: allow-all writes.
+        return True
+
+    def can_promote(self, actor, object_id):
+        return False
+
+    def list_accessible(self, actor):
+        return []
+
+    # --- Merge --------------------------------------------------------------
+
+    def merge(self, object_id, edits_a, edits_b):
+        return None
