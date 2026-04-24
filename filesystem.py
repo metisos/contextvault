@@ -44,6 +44,7 @@ def _normalize_body(body):
 
 
 _REDUNDANT_KEYS = {"content", "id", "domain", "permissions"}
+_DEFAULT_VALUES = {"version": "1.0", "answer_field": "NO"}
 _TS_MIDNIGHT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T00:00:00(?:\+00:00|Z)?$")
 
 
@@ -121,6 +122,7 @@ def _serialize(obj):
         if k not in _REDUNDANT_KEYS
         and k not in ("access_log", "versions")
         and not (v == [] or v == {})
+        and not (k in _DEFAULT_VALUES and v == _DEFAULT_VALUES[k])
     }
     compact = _compact_perms(obj.get("permissions"))
     if compact:
@@ -169,6 +171,9 @@ def _deserialize(text, object_id=None):
     # Re-hydrate fields that may have been elided because they were empty.
     for k in ("refs", "versions", "access_log"):
         obj.setdefault(k, [])
+    # Re-hydrate defaulted fields.
+    for k, v in _DEFAULT_VALUES.items():
+        obj.setdefault(k, v)
     if object_id is not None:
         obj["id"] = object_id
         obj["domain"] = object_id.split("/", 1)[0] if "/" in object_id else object_id
