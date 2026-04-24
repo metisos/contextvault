@@ -147,19 +147,24 @@ class Filesystem:
 
     # --- Permissions --------------------------------------------------------
 
+    def _perm(self, actor, object_id, mode):
+        obj = self._objects.get(object_id)
+        if not obj:
+            return False
+        perms = obj.get("permissions", {}) or {}
+        return bool((perms.get(actor) or {}).get(mode, False))
+
     def can_read(self, actor, object_id):
-        # Naive default: allow-all reads.
-        return True
+        return self._perm(actor, object_id, "read")
 
     def can_write(self, actor, object_id):
-        # Naive default: allow-all writes.
-        return True
+        return self._perm(actor, object_id, "write")
 
     def can_promote(self, actor, object_id):
-        return False
+        return actor == "admin"
 
     def list_accessible(self, actor):
-        return []
+        return [oid for oid in self._objects if self.can_read(actor, oid)]
 
     # --- Merge --------------------------------------------------------------
 
