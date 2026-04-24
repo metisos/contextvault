@@ -175,8 +175,13 @@ class Filesystem:
         self._refs_out = {}
         self._refs_in = {}
         for oid, obj in self._objects.items():
-            refs = obj.get("refs", []) or []
-            self._refs_out[oid] = list(refs)
+            refs = list(obj.get("refs", []) or [])
+            # Treat L4 constituents as directed "contains" refs so the graph
+            # captures the summary -> summarized-object relationship.
+            if obj.get("tier") == "L4":
+                for c in obj.get("constituents", []) or []:
+                    refs.append({"target": c, "type": "contains"})
+            self._refs_out[oid] = refs
             for r in refs:
                 self._refs_in.setdefault(r["target"], []).append(
                     {"source": oid, "type": r["type"]}
@@ -223,7 +228,11 @@ class Filesystem:
         ]
         if not q_terms:
             return []
-        scored = []
+        scores = {}
+        # For each object, record both the score and how many distinct query
+        # terms actually matched. Multi-term matches indicate strong topical
+        # relevance and earn the right to trigger graph expansion.
+        n_matched = {}
         for oid, obj in self._objects.items():
             haystack = " ".join([
                 obj.get("title", ""),
@@ -231,19 +240,35 @@ class Filesystem:
                 " ".join(obj.get("tags", []) or []),
             ]).lower()
             score = 0.0
+            matched = 0
             for t in q_terms:
                 tf = haystack.count(t)
                 if tf > 0:
                     score += tf
+                    matched += 1
                 elif len(t) >= 6:
-                    # Fallback: a shorter stem, weighted lower, only when the
-                    # full term isn't present. Lets "authentication" match
-                    # documents that only mention "auth".
                     score += 0.7 * haystack.count(t[:4])
             if score > 0:
-                scored.append((score, oid))
-        scored.sort(reverse=True, key=lambda x: x[0])
-        return [oid for _, oid in scored[:k]]
+                scores[oid] = score
+                n_matched[oid] = matched
+        if not scores:
+            return []
+        # Graph expansion: only from the single strongest anchor that matched
+        # 2+ query terms. Directional (refs_out + L4 contains only). Keeps
+        # the boost scoped to "what this topic explicitly points to" rather
+        # than everything incidentally connected.
+        strong = sorted(
+            (oid for oid, c in n_matched.items() if c >= 2),
+            key=lambda o: -scores[o],
+        )[:1]
+        for anchor in strong:
+            bump = 0.7 * scores[anchor]
+            for ref in self._refs_out.get(anchor, []) or []:
+                tgt = ref.get("target")
+                if tgt in self._objects:
+                    scores[tgt] = scores.get(tgt, 0.0) + bump
+        ranked = sorted(scores.items(), key=lambda x: -x[1])
+        return [oid for oid, _ in ranked[:k]]
 
     # --- Tiers --------------------------------------------------------------
 
