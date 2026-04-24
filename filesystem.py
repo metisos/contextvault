@@ -24,6 +24,19 @@ import pathlib
 import re
 
 
+_STOPWORDS = frozenset({
+    "a", "an", "the", "is", "it", "of", "to", "in", "on", "at", "by", "for",
+    "and", "or", "but", "as", "be", "we", "us", "i", "me", "my", "our",
+    "you", "your", "they", "them", "he", "she", "his", "her", "hers",
+    "with", "from", "this", "that", "these", "those", "has", "have", "had",
+    "was", "were", "been", "do", "does", "did", "will", "would", "should",
+    "could", "can", "may", "might", "not", "no", "so", "if", "what", "when",
+    "where", "which", "who", "whom", "why", "how", "show", "tell", "give",
+    "about", "into", "over", "than", "then", "some", "any", "all", "most",
+    "more", "much", "very",
+})
+
+
 class Filesystem:
     _TIER_ORDER = ["L1", "L2", "L3"]
     PROMOTION_THRESHOLD = 5
@@ -101,7 +114,10 @@ class Filesystem:
     # --- Retrieval ----------------------------------------------------------
 
     def retrieve(self, query, k=5, actor="system"):
-        q_terms = [t.lower() for t in re.findall(r"\w+", query) if len(t) > 2]
+        q_terms = [
+            t for t in (w.lower() for w in re.findall(r"\w+", query))
+            if len(t) >= 2 and t not in _STOPWORDS
+        ]
         if not q_terms:
             return []
         scored = []
