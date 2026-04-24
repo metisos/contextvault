@@ -44,10 +44,26 @@ def _normalize_body(body):
 
 
 _REDUNDANT_KEYS = {"content", "id", "domain"}
+_TS_MIDNIGHT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T00:00:00(?:\+00:00|Z)?$")
+
+
+def _compress_ts(value):
+    if isinstance(value, str):
+        m = _TS_MIDNIGHT_RE.match(value)
+        if m:
+            return m.group(1)
+    if isinstance(value, dict):
+        return {k: _compress_ts(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_compress_ts(v) for v in value]
+    return value
 
 
 def _serialize(obj):
-    meta = {k: v for k, v in obj.items() if k not in _REDUNDANT_KEYS}
+    meta = {
+        k: _compress_ts(v)
+        for k, v in obj.items() if k not in _REDUNDANT_KEYS
+    }
     body = _normalize_body(obj.get("content", ""))
     yaml_text = yaml.safe_dump(
         meta,
