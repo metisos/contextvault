@@ -1,6 +1,10 @@
 # contextvault-cli
 
-The Context Vault CLI — login, file operations, agent registration, and local file tracking.
+[![npm version](https://img.shields.io/npm/v/contextvault-cli.svg)](https://www.npmjs.com/package/contextvault-cli)
+[![Node](https://img.shields.io/node/v/contextvault-cli.svg)](https://www.npmjs.com/package/contextvault-cli)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+The Context Vault CLI — login, file operations, agent registration, and local file tracking. Talks to either the cloud at [contextvault.metisos.co](https://contextvault.metisos.co) or your own self-hosted daemon.
 
 ## Install
 
