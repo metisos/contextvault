@@ -1,0 +1,401 @@
+# Rosetta
+
+> Context Vault — graph-filesystem substrate for the agent-native organization. Two-track repo: a completed Python autoresearch experiment that produced the file format, and a working TypeScript daemon prototype (FUSE + HTTP+SSE) that implements the production design.
+
+<!-- rosetta:sections:
+overview
+tech stack
+architecture
+directory structure
+conventions
+entry points
+key patterns
+module index
+gotchas
+agent notes
+-->
+
+## Overview
+
+Context Vault is the storage layer of the MetisOS stack — every artifact (code, docs, contracts, tickets, decisions) lives as a content-addressed node with typed edges, full version history, append-only provenance, and permission enforcement by construction. Humans see a normal filesystem (FUSE mount); agents see a typed graph over the same blobs.
+
+This repo contains two halves of one project:
+
+1. **Phase 1 autoresearch** (Python, complete) — a Karpathy-style ratchet loop on `filesystem.py` that produced the validated file format. 27 experiments, baseline 0.28 → final composite score **0.8324**. Writeup in `docs/RCOM_FORMAT.md`.
+2. **Production prototype** (TypeScript, working) — `proto/` is a single-process daemon (~2,400 lines) that speaks FUSE (POSIX) and HTTP+SSE (ContextSync v0.3 + draft typed-edges extension) over one unified store. Demoes cross-machine sync (~200ms peer-side appearance) and two policy-bounded Operators against Groq.
+
+The product framing (deck-ready) is in `docs/MetisOS_OnePager.md` and `docs/Context_Vault_Product_Plan.md`. The strategic philosophy is in `docs/philosphy.md`.
+
+## Tech Stack
+
+- **Languages:** Python 3 (autoresearch), TypeScript / Node.js (daemon + web + CLI)
+- **Storage:** content-addressed blobs (SHA-256, sharded by first 2 hex), SQLite WAL (`ctx.sqlite`) — schema V5: artifacts, versions, edges, actors, grants, provenance, folder_metadata, plus FTS5 (`artifacts_fts`) over name/headline/first_paragraph/content
+- **Transport:** FUSE (`mount.ts` via `@cocalc/fuse-native`), Express HTTP, Server-Sent Events for change subscriptions
+- **Sync:** peer-to-peer over HTTP+SSE (`peer.ts` + `sync.ts`), no central server
+- **Web UI:** Next.js 16.2.6 (Turbopack) + React 19, ~1100 lines of `cv-*` CSS in `globals.css`. Browser → Next routes → daemon at `localhost:7777` via the `/api/cv/*` proxy.
+- **Tenancy / auth:** Firebase Auth (Email/Password + Google) + Firestore (`metisos-prod`). Workspaces, members (subcollection), invites, apiKeys, connectors, cliDevices, chat_messages all live in Firestore. Daemon checks membership via a 60s LRU cache.
+- **Headless-agent auth:** opaque `cv_<base64>` tokens (SHA-256 hashed at rest), Firestore-backed `apiKeys` subcollection. Daemon auth middleware forks on the `cv_` prefix → API-key path; everything else → Firebase ID-token path.
+- **AI integration:** Anthropic Claude Haiku 4.5 (`claude-haiku-4-5`) for MetisOS chat with prompt caching on the workspace catalog context. (Groq removed.)
+- **Email:** Resend (verified `metisos.co` domain, sharing Atlas's key for now) for member-invite transactional email.
+- **External integrations:** Arcade.dev for managed OAuth (Google Drive bulk import; Notion/Slack queued). Tools used: `GoogleDrive.SearchFiles`, `GoogleDrive.DownloadFile`, `GoogleDrive.GenerateGoogleFilePickerUrl`.
+- **CLI:** `contextvault-cli` (ESM bundle ~57 KB) — commander.js + `@inquirer/prompts` for the interactive menu, chokidar for `cv watch`, `open` for browser auto-launch on `cv login` (device-flow auth).
+- **Self-host:** multi-stage Dockerfile (daemon + Next standalone + tini) and `docker-compose.yml`, or bare-metal via `cv daemon start`.
+- **Python deps:** stdlib + PyYAML only (autoresearch constraint — single-file, no DB)
+- **Related external repos:** `github.com/metisos/contextsync-protocol` (the open spec), `/root/agentpattern/` (MetisOS Operators — source of the Arcade integration + Firebase project + Resend email patterns we ported)
+
+## Architecture
+
+```
+   ┌────────────────────────────────────────────────────────┐
+   │  Two artifacts in this repo                            │
+   └────────────────────────────────────────────────────────┘
+
+   PHASE 1 — autoresearch (complete)
+   ┌─────────────┐   ┌──────────────┐   ┌───────────────┐
+   │ filesystem  │──▶│  harness.py  │──▶│ results/      │
+   │ .py (edit)  │   │ (FIXED)      │   │ log.jsonl     │
+   └─────────────┘   │ eval_tasks.py│   └───────────────┘
+                     │ (FIXED)      │
+                     └──────────────┘
+   composite metric: 0.40*task + 0.25*tokens + 0.20*fidelity + 0.15*retrieval
+
+   PRODUCTION PROTOTYPE — proto/
+   ┌──────────────┐   ┌──────────────────────────────────┐
+   │  VS Code,    │──▶│  fuse/mount.ts                   │
+   │  any editor  │   │  (POSIX syscalls)                │
+   └──────────────┘   └────────────┬─────────────────────┘
+                                   │
+                      ┌────────────▼─────────────────────┐
+                      │  flushqueue.ts (150ms debounce)  │
+                      └────────────┬─────────────────────┘
+                                   │
+        ┌──────────────────────────┴──────────────────────────┐
+        ▼                                                     ▼
+   ┌──────────────┐   ┌────────────┐   ┌─────────┐   ┌────────────────┐
+   │ blobstore.ts │   │   db.ts    │   │ events  │   │ routes/        │
+   │ (SHA-256     │   │ (ctx.sql:  │   │ .ts     │   │ subscriptions  │
+   │  blobs)      │   │  artifacts │   │ (in-    │   │ (SSE out)      │
+   └──────────────┘   │  versions  │   │  proc   │   └───────┬────────┘
+                      │  edges     │   │  bus)   │           │
+                      │  actors    │   └─────────┘           ▼
+                      │  grants    │                  ┌────────────┐
+                      │  provenance│                  │  peer/     │
+                      │  )         │                  │  sync      │
+                      └────────────┘                  │  (peer →   │
+                                                      │   peer)    │
+                                                      └────────────┘
+```
+
+Data flow: a write (FUSE syscall, HTTP POST, or chat-agent tool call) hits the flushqueue, which atomically writes a blob, version row, provenance row, and any new edges. An event fires; the SSE route fans it out to subscribers (browser UI, Operators, peer daemons). Peer daemons direct-write to their own store, preserving `author_id` across the hop.
+
+## Directory Structure
+
+```
+filesystem.py      # PHASE 1 editable asset — the asset the ratchet loop optimized
+harness.py         # PHASE 1 fixed harness — corpus generation, metric, runner
+eval_tasks.py      # PHASE 1 fixed eval suite (25 tasks)
+program.md         # PHASE 1 brief: what the agent could/couldn't change
+results/log.jsonl  # PHASE 1 experiment log (every attempt, kept or discarded)
+corpus/            # PHASE 1 generated test corpus
+
+prd.md             # ORIGINAL PRD — pre-pivot tier-A/B plan (superseded)
+newprd.md          # CURRENT PRD — graph-filesystem production design (5 phases, 10 weeks)
+
+proto/             # TypeScript daemon (contextvault-daemon)
+├── src/
+│   ├── index.ts          # daemon entrypoint (shebang'd for bin install)
+│   ├── server.ts         # Express setup, route mounting
+│   ├── db.ts             # SQLite schema V5 + auto-migrations (V2→V3→V4→V5)
+│   ├── blobstore.ts      # content-addressed storage
+│   ├── flushqueue.ts     # write coalescing, atomic version+blob+provenance
+│   ├── format.ts         # YAML front-matter + markdown body
+│   ├── permissions.ts    # default-deny grant evaluation
+│   ├── extract_metadata.ts  # V4 heuristic: headline / first_paragraph / doc_kind
+│   ├── catalog.ts        # hierarchical workspace/dept/folder catalog + 60s cache
+│   ├── extract.ts        # mammoth (docx) + pdf-parse text extraction
+│   ├── events.ts         # in-process event bus
+│   ├── peer.ts           # peer registry (cross-machine sync — punted on auth)
+│   ├── sync.ts           # peer-to-peer SSE consumer
+│   ├── ui.ts             # legacy single-page UI (Phase 7 retirement pending)
+│   ├── auth/
+│   │   ├── types.ts      # AuthProvider interface + AuthIdentity { kind: human|api_key }
+│   │   ├── firebase.ts   # Firebase ID-token verifier
+│   │   ├── apikey.ts     # cv_ token verifier + grant projection into SQLite
+│   │   └── null.ts       # always-denies stub
+│   ├── org/
+│   │   ├── firestore.ts  # workspaces + members subcollection lookup, 60s LRU cache
+│   │   └── null.ts
+│   ├── middleware/
+│   │   ├── auth.ts       # forks on `cv_` prefix → apikey vs firebase
+│   │   └── org.ts        # member role lookup, ensureGrant on first request
+│   ├── fuse/
+│   └── routes/
+│       ├── artifacts.ts  # POST/GET/PUT/DELETE/move/neighborhood
+│       ├── edges.ts      # typed-edge CRUD + GET /edges/all
+│       ├── catalog.ts    # GET /, /stats, /dept/:dept, /folder/:path
+│       ├── search.ts     # FTS5 BM25 search
+│       ├── folders.ts    # folder_metadata CRUD (owner-edited descriptions)
+│       ├── chat.ts       # /chat — MetisOS via Claude Haiku 4.5 + prompt caching
+│       ├── workers.ts    # /workers /operators /agents — org-scoped
+│       ├── subscriptions.ts  # SSE feed
+│       └── provenance.ts, actors.ts, permissions.ts
+├── scripts/
+│   ├── migrate-workspaces-to-members.ts  # PR-C.1 backfill (one-shot)
+│   ├── seed-demo-org.ts                  # Firestore demo workspace doc
+│   ├── seed-demo-content.ts              # 100-artifact Helios Robotics seeder
+│   ├── seeds/demo-manifest.ts            # the manifest (slugs, depts, edges, kinds)
+│   ├── seeds/cache/                      # LLM-generated bodies (gitignored)
+│   ├── backfill-metadata.ts              # V4 metadata for pre-V4 artifacts
+│   ├── migrate-acme-to-demo-org.ts
+│   └── migrate-rename-chat-agent.ts
+└── web/              # Next.js dashboard (contextvault-web)
+    ├── app/
+    │   ├── (auth)/sign-in,sign-up/       # Suspense-wrapped — returnTo handling
+    │   ├── (app)/orgs/                   # lobby + workspace shell
+    │   │   ├── page.tsx                  # /orgs lobby (greeting + cards + demo CTA)
+    │   │   └── [orgId]/(views)/{workspace,uploads,import,members,provenance,sdk,admin}/
+    │   ├── accept-invite/page.tsx        # invite landing — checks email match
+    │   ├── device/page.tsx               # CLI device-flow approval page
+    │   └── api/
+    │       ├── cv/[...path]/             # daemon proxy
+    │       ├── cv/sse/                   # SSE proxy (token via querystring)
+    │       ├── orgs/[orgId]/             # members, invites, api-keys, connectors, import
+    │       ├── cli/                      # device-code, token, approve (CLI auth)
+    │       └── invites/[token]/, /accept # invite preview + accept
+    ├── components/dashboard/
+    │   ├── admin/{Members,Permissions,ApiKeys,Grants,Folders,Workspace}Tab.tsx
+    │   ├── views/{Workspace,Files,Graph,Import}View.tsx
+    │   ├── ChatPanel.tsx + ChatMessage.tsx + ChatToggle.tsx
+    │   └── OrgSwitcher.tsx, Sidebar.tsx, Header.tsx, DocumentViewer.tsx, ...
+    ├── contexts/{Auth,Dashboard,Chat}Context.tsx
+    ├── lib/
+    │   ├── api.ts            # browser API client (call/fetchSelf helpers)
+    │   ├── arcade.ts         # Arcade.dev wrapper + per-org connector Firestore CRUD
+    │   ├── api-keys.ts       # cv_ token generation + hashing
+    │   ├── members.ts, invites.ts, email.ts, cli-devices.ts, import-runner.ts
+    │   └── firebase.ts, firebase-admin.ts
+    └── next.config.ts        # output: 'standalone' for self-host bundling
+
+cli/                          # contextvault-cli
+├── src/
+│   ├── index.ts              # commander.js entry — `cv` with no args → menu
+│   ├── lib/{banner,config,client}.ts
+│   └── commands/{login,whoami,workspaces,logout,ls,cat,push,push-folder,watch,agent,daemon,menu}.ts
+├── tsup.config.ts            # ESM bundle build, single dist/index.js
+└── README.md
+
+docker/                       # self-host
+├── entrypoint.sh             # tini-driven launcher for daemon + Next standalone
+Dockerfile                    # multi-stage: daemon build, Next build, slim runtime
+docker-compose.yml            # `cv-data` volume; reads .env
+.env.example                  # documented required + optional env vars
+
+docs/              # Strategic + technical docs (see docs module)
+├── PLAN_dashboard_integration.md       # Phase 4-6 plan — shipped
+├── PLAN_phase5_metisos_chat.md         # Anthropic Haiku migration — shipped
+├── PLAN_agent_protocol.md              # hierarchical catalog substrate — shipped
+├── AGENT_PROTOCOL.md                   # external-facing protocol spec
+├── PLAN_lobby_arcade_bulk.md           # PR-A + PR-B — shipped
+├── PLAN_team_members_cli_selfhost.md   # PR-C/D/E/F — shipped
+├── SELFHOST.md                         # self-host install guide
+├── RELEASE.md                          # v0.1.0 release checklist + outstanding items
+└── RCOM_*.md, MetisOS_*.md, FAQ_*.md   # earlier strategic docs
+drafts/            # Work-in-progress: spec-edges proposal, visual prompts
+```
+
+## Conventions
+
+- **The editable/fixed boundary is sacred.** In `filesystem.py` / `harness.py` / `eval_tasks.py` / metric formula: only `filesystem.py` is editable. The harness and eval suite are off-limits. This is the autoresearch contract.
+- **`ctx://` URIs are content-addressed and stable.** `ctx://{org}/{domain}/{id}`. The URI persists across renames and moves; resolution goes URI → version → SHA-256 → blob.
+- **Default-deny permissions.** Every read/write checks `can(actor, op, uri)`. The chat agent (`metis-chat-agent`) has its own actor identity with `agent_class: assistant`; its writes carry `author_id=metis-chat-agent`, never impersonate the user.
+- **Provenance is append-only.** Every read and every write is a row. Never mutate or delete provenance.
+- **Typed edges, not folders.** Organizational structure lives in edge types (`cites`, `derives`, `supersedes`, `contains`, `implements`, `informed-by`, `flagged-for-review`) — folders are presentation only. Don't conflate them.
+- **YAML format is validated, don't redesign it.** The Phase 1 format (flow-style YAML front-matter + markdown body, compact `perms:{r,w}`, positional tuples for versions/access_log, default-valued field elision, H1+keywords stripped from body and reconstructed on read) is the empirical winner across 27 experiments. Port it forward; don't replace it without evidence.
+
+## Entry Points
+
+| File | Purpose |
+|------|---------|
+| `harness.py` | Run a phase-1 experiment: `python harness.py run` → emits `SCORE=...` |
+| `program.md` | Phase-1 ratchet-loop brief: what's editable, the metric, the API contract |
+| `proto/src/index.ts` | Daemon entrypoint (`contextvault-daemon` bin) |
+| `proto/web/` | Next.js dashboard — run with `npm run dev` (port 3010 in this repo) |
+| `proto/scripts/seed-demo-content.ts` | Seed the 100-artifact Helios Robotics demo workspace |
+| `proto/scripts/migrate-workspaces-to-members.ts` | One-shot: backfill `members` subdocs for legacy single-owner workspaces |
+| `proto/src/routes/chat.ts` | MetisOS — Claude Haiku 4.5 chat with prompt caching + catalog navigation tools |
+| `cli/src/index.ts` | CLI entrypoint (`contextvault-cli` → `cv` binary). No args → interactive menu. |
+| `Dockerfile` + `docker-compose.yml` | Self-host bring-up. `docker compose up -d` boots the full stack. |
+| `docs/RELEASE.md` | v0.1.0 release checklist — npm publish, Docker push, Drive test |
+| `docs/SELFHOST.md` | End-to-end self-host install guide (Docker + bare-metal paths) |
+| `docs/PLAN_team_members_cli_selfhost.md` | The plan that drove PRs C/D/E/F (all shipped) |
+| `docs/PLAN_agent_protocol.md` | Hierarchical catalog substrate — shipped, defines /catalog, /search, /artifacts/neighborhood |
+| `newprd.md` | Original production PRD (graph-filesystem design, 5 phases) |
+| `docs/RCOM_ARCHITECTURE.md` | Architecture diagrams + commentary on the daemon |
+| `docs/MetisOS_OnePager.md` | Elevator pitch for the four-layer stack |
+
+## Key Patterns
+
+**Atomic write fan-out (flushqueue).** A debounced write applies `(blob, version, edges, provenance, event)` in one transaction so subscribers never see a partial state. See `proto/src/flushqueue.ts` and the §8 walkthrough in `docs/RCOM_ARCHITECTURE.md`.
+
+**Operator pattern.** An Operator is a process that subscribes to an SSE pattern, evaluates a policy on each event (often via an LLM), and writes back to the Vault as a first-class actor. The compliance Operator follows this exactly: subscribe → Groq classify → write `compliance/flag-*` artifact with `flagged-for-review` edge to the source.
+
+**Graph-grounded chat.** `routes/chat.ts` rebuilds a system prompt every turn from the readable subset of the vault (filtered through `can(...)`), then exposes `create_artifact` and `add_edge` as OpenAI-compatible tool calls Groq can invoke. Loop runs up to 5 iterations. The agent's writes are normal vault writes — same provenance, same SSE events, same permissions.
+
+**The seven philosophy verbs.** Ingest, Index, Link, Version, Permission, Reason, Act — every demo flow exercises all seven. They are the correctness contract for the substrate. See `docs/philosphy.md`.
+
+## Module Index
+
+| Module | Path | Description | Load When |
+|--------|------|-------------|-----------|
+| autoresearch | `.rosetta/modules/autoresearch.md` | Phase 1 ratchet loop — completed Python experiment that produced the file format | Touching `filesystem.py`, `harness.py`, `eval_tasks.py`, `results/`, or planning a new ratchet cycle |
+| proto-daemon | `.rosetta/modules/proto-daemon.md` | The TS daemon: storage, FUSE mount, server, sync, UI | Working anywhere in `proto/src/` |
+| proto-operators | `.rosetta/modules/proto-operators.md` | The two Operators (compliance scan, Metis chat) and Groq integration | Touching `examples/compliance-operator.ts`, `proto/src/routes/chat.ts`, or designing a new Operator |
+| format | `.rosetta/modules/format.md` | RCOM file format spec — the YAML+markdown shape Phase 1 produced | Reading or writing artifact files, designing a parser, or proposing a format change |
+| docs-map | `.rosetta/modules/docs-map.md` | Index of strategic and technical docs (PRDs, philosophy, deck artifacts) | Need to find the right doc, or asked about strategy / branding / fundraising context |
+
+### Module Loading Policy
+
+- Always load this root `ROSETTA.md` first.
+- Modules are additive: include modules relevant to the current task without removing root context.
+- If definitions conflict, the module file takes precedence for its scoped area while root conventions remain the baseline elsewhere.
+- Humans may curate modules, but agents should never drop modules from context unless the task is unrelated.
+
+## Gotchas
+
+- **`metisos-prod` Firestore, not `cedar-fragment-408805`.** The older project rejects writes to non-default databases with `PERMISSION_DENIED: requires billing`. Always use `metisos-prod` (default DB) + `/root/agentpattern/metisos-prod-firebase-adminsdk.json`.
+- **Single-owner is gone — every workspace has a `members` subcollection.** `workspaces.userId` is preserved for back-compat but the canonical "is this user a member?" check reads `workspaces/{id}/members/{uid}`. `proto/scripts/migrate-workspaces-to-members.ts` was run 2026-05-10 to backfill the 5 existing workspaces. New code should query the subcollection (via `provider.getMemberRole`), not `userId`.
+- **API token vs Firebase token — the daemon forks on prefix.** `Bearer cv_*` → API-key path (Firestore lookup, declared grants projected into SQLite). `Bearer eyJ*` → Firebase ID-token path (auto-grant read+write to any member). Both resolve to a `req.auth.uid` the rest of the daemon treats identically.
+- **Agents (API keys) get scoped grants, NOT workspace-wide.** The org middleware's auto-grant is SKIPPED for `req.auth.kind === "api_key"`. Their grants come from the apiKey doc's `grants[]` array, projected into SQLite on first request per session.
+- **Drive imports need a Google Picker step.** Arcade's OAuth grants `drive.file` scope (per-file access only). `SearchFiles` returns 0 until the user opens `GenerateGoogleFilePickerUrl` and explicitly grants files. The Import view handles this — don't expect generic Drive browsing to work.
+- **`@inquirer/prompts` is the menu library**, not commander or `inquirer` (the older v8 package). They have different APIs. The interactive CLI menu uses `select` + `input` from `@inquirer/prompts`.
+- **CLI tokens are workspace-bound.** `cv login` creates a token for ONE workspace. To use multiple, run `cv login` per workspace; `cv use <orgId>` switches the active one. Credentials JSON stores them all keyed on orgId.
+- **`useSearchParams` requires Suspense in Next 16 prod builds.** Caught during PR-F.1. Three pages wrap their content in `<Suspense>`: `(auth)/sign-in`, `(auth)/sign-up`, `accept-invite`, `device`. New pages using it must do the same.
+- **Two PRDs, only one is current.** `prd.md` is the original tier-A/B-validation plan. It is **superseded** by `newprd.md` (graph filesystem, no tiers). If you find yourself reading `prd.md` for a current decision, stop and switch.
+- **Don't reintroduce tiers.** `newprd.md` explicitly drops them ("No tiers. No thermal metaphors. No auto-loading."). Christian cut them deliberately. Never propose adding them back unprompted.
+- **Don't modify `harness.py`, `eval_tasks.py`, or the metric formula** unless explicitly running a brand-new research program. The whole point of the ratchet loop is that the harness is fixed.
+- **Brand naming is settled but dual-meaning.** "Context Vault" is both the platform brand AND the storage substrate component. Don't propose renaming MetisOS Operators / ADP / Rosetta — those names stay.
+- **Phase 1 `filesystem.py` constraints don't apply to the prototype.** Phase 1 was constrained to single-file, no SQLite, no binary, ≤2000 lines. The prototype (`proto/`) intentionally drops these constraints — it uses SQLite and stores binaries as content-addressed blobs.
+- **ContextSync is not a black-box external dependency.** The unification thesis is that RCOM *is* the local FUSE-mounted embodiment of ContextSync — same blobs, same SQLite, no delegation hop. If `newprd.md` reads otherwise in places, treat the prototype's behavior as the source of truth.
+- **Image files in repo root** (Capture.PNG, ChatGPT Image..., Screenshot...) are deck/demo assets, not project files. The `OneDrive/` directory is similarly external.
+- **`docs/philosphy.md` lists 7 runtime verbs; the dashboard image lists 5 reasoning-loop verbs.** This is a known unreconciled inconsistency — flag it before quoting either as canonical.
+- **Operators need `GROQ_API_KEY`** in the environment. The chat route also expects it.
+
+## Agent Notes
+
+<!--
+  AGENTS: Append learnings below this line.
+  Format: ### YYYY-MM-DD | agent-name
+  Humans curate this section periodically.
+  Rules: Agents may only append new entries and must include a timestamp and identifier.
+-->
+
+### 2026-05-09 | claude-opus-4-7
+
+Initial Rosetta population. Five modules created: `autoresearch`, `proto-daemon`, `proto-operators`, `format`, `docs-map`. Source surveyed: 5,250 lines TS in `proto/`, 1,530 lines Python in the autoresearch tier, 3,644 lines of docs. The Phase 1 / production split is the most important boundary in the repo — agents should orient on that first.
+
+### 2026-05-10 | claude-opus-4-7 — dashboard PLAN Phase 3 done
+
+URI parser, GET /edges/all, operator schema, `metis-chat-agent` → `metisos` rename all shipped.
+
+**New code:** `proto/src/uri.ts` + `uri.test.ts` (10 tests, all pass — `npx tsx --test src/uri.test.ts`). `proto/src/routes/workers.ts` (`/workers`, `/operators`, `/agents` — auth-only, mounted at root in server.ts). `proto/scripts/migrate-rename-chat-agent.ts`.
+
+**Schema:** `actors` gained `description`, `watch_pattern`, `last_seen_at`. `actor_type` CHECK constraint dropped (validated in route code). New `agent_invocations(id, actor_id, started_at, finished_at, latency_ms, ok, error)` table. Fresh DBs get the V2 shape directly via `CREATE TABLE IF NOT EXISTS`. Existing V1 DBs are auto-migrated on `openDb` via a `pragma user_version`-gated `migrateToV2` helper that rebuilds the actors table without the CHECK and ports old rows. Migration is idempotent (skips when description column already exists or user_version >= 2).
+
+**Operator runtime:** `chat.ts` now registers `metisos` as `actor_type='operator'` with `watch_pattern='ctx://**'` and runs a 30s heartbeat (`setInterval(...).unref()` so it doesn't block process shutdown). Heartbeat updates `last_seen_at` directly via SQLite — no HTTP loop. The `/operators` endpoint shows online status if `last_seen_at` is within 90s.
+
+**Renames + migration:** `metis-chat-agent` is gone everywhere in new code. The `migrate-rename-chat-agent.ts` script handles existing DBs: rewrites `author_id`/`actor_id` in versions/edges/provenance/grants/agent_invocations, then merges or relabels the actor row. Handles the case where `metisos` already exists (likely — `ensureChatAgent` in `chat.ts` runs every daemon boot and INSERTs metisos).
+
+**compliance-scan-bot:** updated registration body uses `actor_type:'operator'` and `watch_pattern`, and now sends 30s heartbeats to `/actors/:id/heartbeat`. Still broken end-to-end pending peer-auth (it HTTP-talks to the daemon and Phase 1's Firebase auth blocks it). Schema is correct for when peer-auth lands.
+
+**`/edges/all`:** workspace-wide edge listing. Permission-filters on both endpoints, paginates via `?limit=&cursor=` (rowid). Phase-4 dashboard graph view depends on this.
+
+**Smoke verified on a fresh DB:** schema matches V2 (`description`/`watch_pattern`/`last_seen_at` columns present, `user_version=2`, `agent_invocations` exists), `metisos` auto-registered as operator with `last_seen_at` populated, all five new endpoints (/workers, /operators, /agents, /actors/:id/heartbeat, /edges/all) properly 401 without auth, /health stays public, typecheck exit 0, URI parser tests 10/10.
+
+### 2026-05-09 | claude-opus-4-7 — dashboard PLAN Phase 2 done
+
+Org-as-tenant primitive shipped. New code: `proto/src/org/{types,firestore,null,factory}.ts`, `proto/src/middleware/org.ts` (with `uriBelongsToOrg` helper), `proto/scripts/migrate-acme-to-demo-org.ts`, `proto/scripts/seed-demo-org.ts`. `firebase-admin` import discipline holds: `grep -r firebase-admin proto/src/routes proto/src/middleware` returns nothing — only `proto/src/auth/firebase.ts` and `proto/src/org/firestore.ts` touch it.
+
+`server.ts` mounts `orgMiddleware` on artifact-touching routes (`/artifacts`, `/edges`, `/subscriptions`, `/provenance`, `/chat`) AFTER auth. `/actors` and `/permissions` are auth-only (global admin). The middleware reads `?org_id=` or `X-Org-Id`, falls back to the user's own org, then to `RCOM_DEMO_ORG_ID`. Demo orgs (`isDemo: true`) are read-only at the middleware level — POST/PUT/PATCH/DELETE return 403 with a friendly message unless the actor is the configured `demoCuratorUid`.
+
+URI scope is enforced inside every authenticated route: writes that don't match `ctx://{req.org.id}/...` return 400 `uri_org_mismatch`. `provenance` queries are auto-scoped via `LIKE ctx://{org}/%`. SSE `subscriptions/stream` accepts relative or absolute patterns and rejects cross-org `ctx://` prefixes.
+
+Env model:
+- `AUTH_PROVIDER=firebase|null` (default firebase) + creds (`GOOGLE_APPLICATION_CREDENTIALS_JSON` or `GOOGLE_APPLICATION_CREDENTIALS`).
+- `ORG_PROVIDER=firestore|null` (default firestore) + `FIRESTORE_DATABASE_ID=firestore-native` (the named DB; agentpattern uses the same name).
+- `RCOM_DEMO_ORG_ID` (default `ws-demo-acme`) — what new sessions land in when the user has no own org.
+- `RCOM_DEMO_CURATOR_UID` — only this uid may write to demo orgs. Unset = nobody can.
+- `RCOM_MOUNT_ORG` (renamed from `RCOM_ORG`; falls back to `RCOM_ORG` for transition) — FUSE mount org.
+
+**Workspace shape mirrors agentpattern's** (`workspaces/{ws-{ts36}-{rnd6}}` doc with fields `userId`, `name`, `description`, `goals`, `skills[]`, `operatorIds[]`, `createdAt`, plus our new `isDemo`). Single-owner per workspace v1; getOrgsForUser returns own + any demo. Use `setDoc(..., {merge:true})` semantics in seed-demo-org.ts so agentpattern's existing fields aren't clobbered.
+
+**Operator runs (NOT auto-executed):**
+1. `RCOM_DEMO_CURATOR_UID=<christian-uid> npx tsx proto/scripts/seed-demo-org.ts` — creates the Firestore demo workspace doc (touches shared agentpattern Firestore — needs explicit user).
+2. `RCOM_ROOT=<vault-path> npx tsx proto/scripts/migrate-acme-to-demo-org.ts` — rewrites all `ctx://acme/...` → `ctx://ws-demo-acme/...` in SQLite. Idempotent. Demo read-only is enforced at middleware level — script does NOT revoke grants.
+
+**Caveats / known regressions (still punted from Phase 1, plus new):**
+- `proto/src/peer.ts` and `proto/src/ui.ts` still send `X-Actor-Id` — expected to 401. New under Phase 2: peer sync would also need an `X-Org-Id` channel. Both punted to a future "peer auth" mini-phase.
+- `examples/start-demo.sh` and `examples/seed-metisos-org.sh` use `ctx://acme/...` URIs and `X-Actor-Id` headers — fully broken. Phase 7 retires them; Phase 4 dashboard replaces the demo flow.
+- `req.org` typing flows through Express's global namespace augmentation in `middleware/org.ts`. Routes use `req.org!.id` non-null assertion since the middleware guarantees presence.
+- ContextSync URIs in production now look like `ctx://ws-mz4kf2-a8xs9p/engineering/...` — ugly but consistent with agentpattern. Risk #4 in `PLAN_dashboard_integration.md` (workspace slug field) is still open.
+
+Smoke verified: daemon boots cleanly with both providers, Firestore connects via the named DB, all gated routes 401 without auth, /health stays public, typecheck exit 0. Real org-scoped behavior (member 200, non-member 403, demo write 403, valid token auto-provisions actors row) requires a live Firebase ID token + the demo-org Firestore doc — defer to Phase 4 integration.
+
+### 2026-05-09 | claude-opus-4-7 — dashboard PLAN Phase 0 + Phase 1 done
+
+Phase 0 (`proto/web/` Next.js scaffold + Apache-2.0 LICENSE + Firebase web port) was completed earlier in the day at 21:35–21:38; Phase 1 (daemon auth refactor) shipped this session.
+
+New code: `proto/src/auth/{types,firebase,null,factory}.ts` and `proto/src/middleware/auth.ts`. `proto/src/server.ts` now mounts `authMiddleware` ahead of every router except `/health` and the legacy `/` UI. `firebase-admin` is the only dep added; it's only imported from `proto/src/auth/firebase.ts` — routes and middleware never import it, which is the seam the plan calls out for self-host (BYO auth) builds.
+
+Boot env: `AUTH_PROVIDER=firebase` (default) + `GOOGLE_APPLICATION_CREDENTIALS_JSON` or `GOOGLE_APPLICATION_CREDENTIALS=<path>` + `GCP_PROJECT_ID`. `AUTH_PROVIDER=null` boots a stub provider that always 401s — used by the abstraction-holds smoke test. Service-account JSON for dev: `/root/agentpattern/cedar-fragment-408805-firebase-adminsdk-fbsvc-260a332bba.json` (do NOT copy into the repo).
+
+Auto-provision: middleware runs `INSERT OR IGNORE` into `actors` keyed on Firebase uid (actor_type='human', name=email or uid) on every request. The Firebase uid IS the human's vault identity; permission grants reference it directly.
+
+**Known regressions (deliberately punted, NOT bugs):** `proto/src/peer.ts:23` and `proto/src/ui.ts` (5 fetch calls) still send `X-Actor-Id` and will get 401 against the new daemon. Peer sync needs a separate auth path (shared peer secret or service-account token) — its own mini-phase. The legacy `ui.ts` dies in Phase 7. `examples/start-demo.sh` end-to-end demo will not work until Phase 4 (Next.js dashboard).
+
+**Browser SSE caveat:** `EventSource` can't set `Authorization` headers, so the dashboard (Phase 4) will need a polyfill, an auth cookie, or a token-in-querystring scheme for `/subscriptions/stream`. Marked with a comment in `subscriptions.ts`.
+
+### 2026-05-10 | claude-opus-4-7 — Lobby + Arcade bulk import + Team Members + API tokens + CLI + Self-host (PRs A–F)
+
+Six-PR session that took the dashboard from "single-tenant Phase-4 shell" to a real multi-member product with headless agent auth, a published-ready CLI, and a self-host bundle.
+
+**PR-A (Lobby + Demo):** rewrote `/orgs` from a workspace list into a greeting page with workspace cards (showing artifact/dept/edge counts), a "Try the demo" CTA, and a real ASCII-banner lobby. Demo workspace `ws-demo-acme` seeded with 100 Helios Robotics artifacts across 5 departments + 71 typed edges + 30 provenance entries + 4 demo actors. Bodies generated by Haiku 4.5 from a hand-written manifest (`proto/scripts/seeds/demo-manifest.ts`), cached to disk so re-runs are free. ~$0.30 in Anthropic spend. `org` middleware bug found: demo readers had no grants → 0 artifacts visible. Fix: `ensureGrant(uid, orgId, "read")` for any auth user visiting a demo org.
+
+**PR-B (Arcade bulk import):** `@arcadeai/arcadejs` SDK, reusing agentpattern's `ARCADE_API_KEY`. Per-org connector model (workspaces/{id}/connectors/{type}), bound to owner's email as the Arcade `user_id`. New `/import` view with connector picker → OAuth popup → file browser → destination picker → background import job. Hit two real-world issues:
+
+1. `GoogleDrive.ListFiles` was renamed/removed from Arcade — `SearchFiles` with `query: "*"` is the new pattern.
+2. Arcade's OAuth grants `drive.file` scope (per-file only). `SearchFiles` returns 0 until the user runs `GenerateGoogleFilePickerUrl`. Wired the picker as an explicit step in the empty-state UI.
+
+**PR-C (Team Members):** `members` subcollection at `workspaces/{id}/members/{memberId}`. Email invites via Resend (borrowing Atlas's `re_P3F1...` key, sender `Context Vault <noreply@metisos.co>`). Migration script ran against `metisos-prod` — 5 workspaces, 5 owner member docs created. Renamed "Workers" → "Team Members" everywhere; route `/workers` → `/members`. The old per-actor-grants UI was renamed `PermissionsTab` since the new `MembersTab` is now the canonical roster + invite form. Workspace `userId` field preserved for back-compat but daemon membership reads `members/{uid}` via `provider.getMemberRole` with a 60s LRU cache.
+
+**PR-D (API tokens):** `cv_<base64url>` opaque tokens (32 random bytes), SHA-256 hashed at rest, 12-char prefix surfaced in UI. Firestore `apiKeys` subcollection. Daemon auth middleware now forks on the `Bearer cv_*` prefix → looks up via a 60s in-process cache, projects the apiKey's `grants[]` into the SQLite grants table on first use. The matching `members/{actor_id}` doc gets created at apiKey-create so agents show up alongside humans in Team Members. Cross-org token reuse is refused by the org middleware (req.auth.orgId must match).
+
+**PR-E (CLI — `contextvault-cli`):**
+- Commander.js entry with `@inquirer/prompts` for the **interactive menu** (no slash commands — user explicitly asked for arrow-key navigation).
+- ASCII "CONTEXT VAULT" banner via Unicode block glyphs in copper accent.
+- Device-flow auth: `cv login` auto-opens the browser (via `open`) to `/device?code=ABCD-1234` (code prefilled). User signs in via Firebase, picks workspace, approves. Server creates apiKey with `member_type: 'human'`, returns raw token. CLI polls `/api/cli/token` and persists at `~/.contextvault/credentials.json` (chmod 600).
+- Commands shipped: `login`, `logout`, `whoami`, `workspaces`, `use`, `ls`, `cat`, `push`, `push-folder`, `watch`, `agent register/list`, `daemon start`, `menu`.
+- `cv watch <dir> --to <vault-path>` — chokidar-driven local file sync. State at `~/.contextvault/watch/<org>/<hash>.state.json` tracks mtimes so restarts skip unchanged files. `--once` for one-shot, `--dry-run` for log-only.
+
+**PR-F (Self-host):** Next.js `output: 'standalone'` configured (caught and fixed missing Suspense boundaries on `sign-in`/`sign-up`/`accept-invite`/`device` while doing the prod build). Daemon `proto/package.json` renamed to `contextvault-daemon` with a `bin` entry + shebang on `src/index.ts`. Multi-stage Dockerfile builds daemon + Next standalone + slim runtime with tini for signal propagation; `docker-compose.yml` mounts a `cv-data` volume for `/data`. `cv daemon start` spawns both processes locally — resolves the daemon binary + Next bundle from installed packages, explicit flags, or in-repo dev paths. `docs/SELFHOST.md` covers Docker + bare-metal install, Firebase setup, env reference, backup snippets, upgrade path, v1 limits (still cloud Firebase; local-only is v2).
+
+**SDK tab overhaul:** completely rewrote `proto/web/app/(app)/orgs/[orgId]/(views)/sdk/page.tsx`. Four tabs now: **CLI** (install, login, daily use, agents, command-reference table, files-on-disk), **REST API** (auth, 11 endpoint groups, error shape), **Code (cloud)** (TS quickstart updated to mention cv_ tokens too), **Self-host** (Docker + CLI install + code example + v1-capabilities chart).
+
+**`/auth/cli` magic-link pattern** (from agentpattern, ported in PR-E): auto-open the browser at a URL with the session code embedded — user just signs in. Fallback code shown for headless machines. Not Firebase email-link auth — that's still on the deferred list (the user asked for it but agentpattern's "magic link" is actually session-based browser auth, which is what we ended up with).
+
+**Outstanding from this arc (gated, not blocked):**
+- `npm publish contextvault-daemon@0.1.0` + `contextvault-cli@0.1.0` — tarballs built (`proto/*.tgz` and `cli/*.tgz`), npm token in `/root/.npmrc` is expired
+- Docker image build + push — no Docker daemon on this host
+- PR-B.7 Drive import live test — needs user OAuth interaction
+- Local-only self-host (no Firebase) — explicitly deferred to v2 per plan doc
+
+Full release checklist with commands: `docs/RELEASE.md`.
+
+**Smoke status:** typecheck + lint clean across daemon (`proto/`), web (`proto/web/`), CLI (`cli/`). Next.js standalone build succeeds (16 routes static or dynamic as expected). CLI built artifact runs (`node cli/dist/index.js --version` → `0.1.0`). Demo workspace data + members APIs verified live against `metisos-prod`. Live end-to-end test of human-invite flow + cv_ token from a curl is still pending.
+
+---
+
+<!-- rosetta:version:1.0 -->
+<!-- rosetta:last-updated:2026-05-10 -->
+<!-- rosetta:session:PRs-A-through-F-shipped -->
+<!-- rosetta:next-review:after first external user runs `cv login` + invites someone via the dashboard -->
+

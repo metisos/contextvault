@@ -1,0 +1,74 @@
+# Rosetta Configuration
+# https://github.com/metisos/rosetta
+
+version: 1
+
+# Staleness thresholds in days
+staleness:
+  warning: 30    # Days before showing staleness warning
+  critical: 90   # Days before marking as critically stale
+
+# AI provider for sync and watch commands (optional)
+# API keys should be set via environment variables:
+#   ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY
+# Or pass via --key flag
+ai: {}
+  # provider: anthropic    # anthropic, openai, or gemini
+  # model: claude-sonnet-4-20250514
+
+# File patterns to track for drift detection (optional)
+# When these files change, related module docs may need updating
+track:
+  - filesystem.py
+  - harness.py
+  - eval_tasks.py
+  - program.md
+  - newprd.md
+  - proto/src/**/*.ts
+  - proto/examples/*.ts
+  - proto/examples/*.sh
+  - docs/*.md
+
+# Patterns to ignore in status checks
+ignore:
+  - "*.test.ts"
+  - "*.spec.ts"
+  - "__tests__/**"
+  - "__mocks__/**"
+
+# Module-to-path mapping for staleness detection (optional)
+# Format: module-name: [glob patterns]
+modules:
+  autoresearch:
+    - filesystem.py
+    - harness.py
+    - eval_tasks.py
+    - program.md
+    - results/log.jsonl
+  proto-daemon:
+    - proto/src/index.ts
+    - proto/src/server.ts
+    - proto/src/db.ts
+    - proto/src/blobstore.ts
+    - proto/src/flushqueue.ts
+    - proto/src/format.ts
+    - proto/src/permissions.ts
+    - proto/src/peer.ts
+    - proto/src/sync.ts
+    - proto/src/ui.ts
+    - proto/src/fuse/**
+    - proto/src/routes/artifacts.ts
+    - proto/src/routes/edges.ts
+    - proto/src/routes/subscriptions.ts
+  proto-operators:
+    - proto/examples/compliance-operator.ts
+    - proto/src/routes/chat.ts
+  format:
+    - filesystem.py
+    - proto/src/format.ts
+    - docs/RCOM_FORMAT.md
+  docs-map:
+    - docs/**
+    - prd.md
+    - newprd.md
+    - drafts/**

@@ -1,4 +1,56 @@
+# ── Phase 1 (autoresearch) ──
 corpus/
 __pycache__/
 *.pyc
+
+# ── Agent + IDE cruft ──
 .claude/
+.aider.conf.yml
+.cursorrules
+.rosetta/cache/
+.windsurf-server/
+
+# ── node_modules everywhere ──
+node_modules/
+**/node_modules/
+
+# ── Build outputs ──
+proto/dist/
+proto/web/.next/
+cli/dist/
+
+# ── Secrets / env ──
+.env
+.env.local
+.env*.local
+proto/.env*
+cli/.env*
+
+# ── Local vault data (SQLite + blobs) ──
+.rcom/
+.rcom-*/
+proto/.rcom/
+proto/.rcom-*/
+
+# ── Demo seeder LLM-generated body cache (regenerable, ~500KB) ──
+proto/scripts/seeds/cache/
+
+# ── npm pack output ──
+*.tgz
+
+# ── Editor / OS ──
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~
+
+# ── Deck / capture artifacts at root (not project files) ──
+Capture.PNG
+ChatGPT Image*.png
+Screenshot *.png
+OneDrive/
+
+# ── Logs ──
+*.log
+results/*.jsonl

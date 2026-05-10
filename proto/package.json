@@ -1,0 +1,49 @@
+{
+  "name": "contextvault-daemon",
+  "version": "0.1.0",
+  "description": "Context Vault daemon — graph filesystem + REST API over content-addressed artifacts.",
+  "license": "Apache-2.0",
+  "homepage": "https://contextvault.metisos.co",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/metisos/context-vault"
+  },
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "contextvault-daemon": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --import tsx dist/**/*.test.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.95.1",
+    "@cocalc/fuse-native": "^2.4.3",
+    "better-sqlite3": "^11.3.0",
+    "express": "^4.21.1",
+    "firebase-admin": "^12.7.0",
+    "js-yaml": "^4.1.0",
+    "mammoth": "^1.12.0",
+    "minimatch": "^10.0.1",
+    "pdf-parse": "^2.4.5"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/express": "^4.17.21",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.7.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

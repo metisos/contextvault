@@ -1,0 +1,71 @@
+# Context Vault — local self-host via Docker Compose.
+#
+# Brings up daemon + web UI in a single container with a persistent volume
+# for SQLite + blobs. Edit the env block below to point at your Firebase
+# project + any third-party keys you want enabled, then:
+#
+#   docker compose up -d
+#   open http://localhost:3010
+#
+# Stop:
+#   docker compose down
+#
+# Data persists in the `cv-data` named volume — `docker compose down -v`
+# wipes it.
+
+services:
+  contextvault:
+    image: metisos/contextvault:latest
+    # Until the image is published, build locally:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: contextvault
+    restart: unless-stopped
+    ports:
+      - "3010:3010"   # web UI
+      # daemon is internal — expose only if you have CLI agents on other hosts
+      # - "7777:7777"
+    environment:
+      # ───────── REQUIRED ─────────
+      # Firebase project (auth + Firestore for orgs/members/invites/apiKeys).
+      GCP_PROJECT_ID: "${GCP_PROJECT_ID}"
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: "${GCP_PROJECT_ID}"
+      NEXT_PUBLIC_FIREBASE_API_KEY: "${FIREBASE_API_KEY}"
+      NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: "${GCP_PROJECT_ID}.firebaseapp.com"
+      NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: "${GCP_PROJECT_ID}.firebasestorage.app"
+      NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: "${FIREBASE_MESSAGING_SENDER_ID}"
+      NEXT_PUBLIC_FIREBASE_APP_ID: "${FIREBASE_APP_ID}"
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase-admin.json
+
+      # The browser hits the Next routes which proxy to the daemon. Override
+      # NEXT_PUBLIC_BASE_URL if you're putting nginx in front of the container.
+      NEXT_PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost:3010}"
+      DAEMON_URL: "http://localhost:7777"
+
+      # ───────── OPTIONAL ─────────
+      # MetisOS chat (Anthropic Haiku 4.5). Leave unset to disable.
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+
+      # Arcade.dev for Drive imports. Leave unset to disable the Import tab.
+      ARCADE_API_KEY: "${ARCADE_API_KEY:-}"
+
+      # Resend for member-invite emails. Without it, invites are still created
+      # (the owner can copy/send the link) but no email is sent.
+      RESEND_API_KEY: "${RESEND_API_KEY:-}"
+      RESEND_FROM_EMAIL: "${RESEND_FROM_EMAIL:-Context Vault <noreply@example.com>}"
+
+      # Demo workspace (optional). Comment out to disable the demo.
+      RCOM_DEMO_ORG_ID: "ws-demo-acme"
+      NEXT_PUBLIC_DEMO_ORG_ID: "ws-demo-acme"
+      # If you want to seed the demo, set this to the uid that owns it.
+      RCOM_DEMO_CURATOR_UID: "${RCOM_DEMO_CURATOR_UID:-}"
+
+    volumes:
+      - cv-data:/data
+      # Firebase Admin SDK service-account JSON, mounted read-only.
+      - ${FIREBASE_ADMIN_JSON}:/run/secrets/firebase-admin.json:ro
+
+volumes:
+  cv-data:
+    driver: local
