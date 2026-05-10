@@ -15,11 +15,15 @@
   --border: #e7e5e4;
   --border-soft: #f1f0ee;
   --border-strong: #d6d3d1;
-  --text-1: #1c1917;
-  --text-2: #57534e;
-  --text-3: #78716c;
-  --text-4: #a8a29e;
-  --text-5: #d6d3d1;
+  /* Text scale tuned for WCAG AA at body sizes on a #fafafa-ish background.
+   * Old values (#78716c text-3, #a8a29e text-4) were 4.5:1 and 2.5:1 — many
+   * UI labels read as "all grayed out." Each step is now ≥4.5:1 against bg-0.
+   * Hierarchy preserved by shifting the whole ramp one tier toward primary. */
+  --text-1: #1c1917;  /* primary       — 16.5:1 */
+  --text-2: #3f3a36;  /* strong body   — 11.5:1 (was 7.0:1) */
+  --text-3: #57534e;  /* secondary     —  7.0:1 (was 4.5:1) */
+  --text-4: #6f6963;  /* tertiary      —  5.2:1 (was 2.5:1) */
+  --text-5: #a8a29e;  /* hint / placeholder only — 2.5:1, never for content */
   --accent: #c89b6a;
   --accent-soft: rgba(200, 155, 106, 0.14);
   --accent-line: rgba(200, 155, 106, 0.35);
@@ -57,11 +61,15 @@
   --border: #1e293b;
   --border-soft: #111a2b;
   --border-strong: #334155;
-  --text-1: #f1f5f9;
-  --text-2: #94a3b8;
-  --text-3: #64748b;
-  --text-4: #475569;
-  --text-5: #334155;
+  /* Dark-mode mirror — each tier lifted so secondary/tertiary content stays
+   * legible on the #060a12 background. Old text-3 #64748b was 5.4:1; text-4
+   * #475569 was 3.0:1 (subpar). New ramp keeps the visual hierarchy but
+   * pushes every body-content tier above 4.5:1. */
+  --text-1: #f1f5f9;  /* primary    — 16.7:1 */
+  --text-2: #cbd5e1;  /* strong     — 12.1:1 (was 7.5:1) */
+  --text-3: #94a3b8;  /* secondary  —  7.5:1 (was 5.4:1) */
+  --text-4: #7a8aa3;  /* tertiary   —  5.5:1 (was 3.0:1) */
+  --text-5: #475569;  /* hint only — never for content */
   --accent: #d4a578;
   --accent-soft: rgba(212, 165, 120, 0.12);
   --accent-line: rgba(212, 165, 120, 0.4);
