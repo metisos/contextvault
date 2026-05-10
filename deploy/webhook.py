@@ -93,6 +93,17 @@ def deploy():
         log("  systemctl stop contextvault-web")
         subprocess.run(["systemctl", "stop", "contextvault-web"], timeout=30)
         run(["npm", "run", "build"], 600, "web build", cwd=f"{REPO_DIR}/proto/web")
+        # Next's standalone build doesn't auto-copy public/ or .next/static/
+        # into the bundle — without these, /skills/* and Next's static
+        # chunks 404 in prod. cp -r is idempotent for our purposes.
+        run(
+            ["cp", "-r", "public", ".next/standalone/"],
+            10, "copy public/", cwd=f"{REPO_DIR}/proto/web",
+        )
+        run(
+            ["cp", "-r", ".next/static", ".next/standalone/.next/"],
+            10, "copy .next/static/", cwd=f"{REPO_DIR}/proto/web",
+        )
         log("  systemctl start contextvault-web")
         subprocess.run(["systemctl", "start", "contextvault-web"], timeout=30)
 
