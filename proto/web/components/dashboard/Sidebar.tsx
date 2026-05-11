@@ -54,8 +54,14 @@ export function Sidebar({ org }: { org: Org }) {
       </div>
 
       <div className="cv-side-section" style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
-        <div className="cv-side-label">departments</div>
-        <DepartmentsTree orgId={orgId} />
+        {/* Label + tree adapt to workspace type — personal vaults read as
+         * "spaces" (notes/, projects/, etc.) rather than corporate-flavored
+         * "departments" (Engineering, Legal). Data model is identical;
+         * just the surface terminology differs. */}
+        <div className="cv-side-label">
+          {org.workspace_type === "personal" ? "spaces" : "departments"}
+        </div>
+        <DepartmentsTree orgId={orgId} personal={org.workspace_type === "personal"} />
       </div>
 
       <div className="cv-side-foot">

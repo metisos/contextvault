@@ -157,7 +157,11 @@ export function FilesView({ folderPath }: { folderPath: string }) {
           <input
             type="text"
             placeholder={
-              folderPath ? `Search in ${segments[segments.length - 1]}` : "Search all departments"
+              folderPath
+                ? `Search in ${segments[segments.length - 1]}`
+                : org.workspace_type === "personal"
+                ? "Search all spaces"
+                : "Search all departments"
             }
             value={search}
             onChange={(e) => setSearch(e.target.value)}

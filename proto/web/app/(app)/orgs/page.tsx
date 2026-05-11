@@ -434,7 +434,9 @@ function WorkspaceCard({
             <div className="cv-lobby-card-stat">
               <span className="cv-lobby-card-stat-n">{o.stats.departmentCount}</span>
               <span className="cv-lobby-card-stat-l">
-                {o.stats.departmentCount === 1 ? "Dept" : "Depts"}
+                {variant === "personal"
+                  ? o.stats.departmentCount === 1 ? "Space" : "Spaces"
+                  : o.stats.departmentCount === 1 ? "Dept" : "Depts"}
               </span>
             </div>
             <div className="cv-lobby-card-stat">

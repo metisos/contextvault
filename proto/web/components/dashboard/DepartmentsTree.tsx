@@ -12,7 +12,15 @@ interface Folder {
   count: number;
 }
 
-export function DepartmentsTree({ orgId }: { orgId: string }) {
+export function DepartmentsTree({
+  orgId,
+  personal,
+}: {
+  orgId: string;
+  /** Personal vaults read "all spaces" / "No spaces yet" instead of the
+   * organization-flavored "departments" wording. Same tree underneath. */
+  personal?: boolean;
+}) {
   const { artifacts } = useDashboard();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -72,13 +80,15 @@ export function DepartmentsTree({ orgId }: { orgId: string }) {
       >
         <span className="cv-dept-caret empty" />
         <span className="cv-domain-dot" style={{ background: "var(--text-4)" }} />
-        <span style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}>all departments</span>
+        <span style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}>
+          {personal ? "all spaces" : "all departments"}
+        </span>
         <span className="cv-domain-count">{artifacts.length}</span>
       </button>
 
       {depts.length === 0 && (
         <div style={{ padding: "10px 12px", fontSize: 11.5, color: "var(--text-4)" }}>
-          No artifacts yet.
+          {personal ? "No spaces yet." : "No artifacts yet."}
         </div>
       )}
 

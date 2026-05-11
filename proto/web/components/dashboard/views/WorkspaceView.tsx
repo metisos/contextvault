@@ -5,11 +5,17 @@ import { useDashboard } from "@/contexts/DashboardContext";
 import { GraphView } from "./GraphView";
 import { FilesView } from "./FilesView";
 import { DetailPanel } from "@/components/dashboard/DetailPanel";
+import { PersonalEmptyState } from "./PersonalEmptyState";
 import { deptColor, deptLabel } from "@/lib/depts";
 
 export function WorkspaceView({ mode, folderPath }: { mode: "graph" | "files"; folderPath: string }) {
-  const { org, selectedUri } = useDashboard();
+  const { org, artifacts, selectedUri } = useDashboard();
   const router = useRouter();
+  // Personal vault + no artifacts yet = show the friendly empty state with
+  // a "set up starter spaces" button. Suppress the graph/files view in
+  // that case; once the user seeds, they'll see the normal workspace.
+  const showPersonalEmpty =
+    org.workspace_type === "personal" && artifacts.length === 0;
 
   function setMode(next: "graph" | "files") {
     const qs = new URLSearchParams();
@@ -30,14 +36,18 @@ export function WorkspaceView({ mode, folderPath }: { mode: "graph" | "files"; f
     <main className="cv-main">
       <div className="cv-view-header">
         <div>
-          <h1 className="cv-view-title">Workspace</h1>
+          <h1 className="cv-view-title">
+            {org.workspace_type === "personal" ? "Your vault" : "Workspace"}
+          </h1>
           <div className="cv-view-desc">
-            Your organization&apos;s context as a graph or as folders.
+            {org.workspace_type === "personal"
+              ? "Your private context — notes, drafts, projects, saved reading."
+              : "Your organization's context as a graph or as folders."}
           </div>
         </div>
         <div className="cv-view-actions">
-          <ViewModeToggle mode={mode} setMode={setMode} />
-          {mode === "graph" && dept && (
+          {!showPersonalEmpty && <ViewModeToggle mode={mode} setMode={setMode} />}
+          {!showPersonalEmpty && mode === "graph" && dept && (
             <span className="cv-filter-chip">
               <span className="cv-domain-dot" style={{ background: deptColor(dept) }} />
               filter: {deptLabel(dept)}
@@ -48,7 +58,9 @@ export function WorkspaceView({ mode, folderPath }: { mode: "graph" | "files"; f
       </div>
 
       <div className="cv-view-body" style={{ position: "relative" }}>
-        {mode === "graph" ? (
+        {showPersonalEmpty ? (
+          <PersonalEmptyState />
+        ) : mode === "graph" ? (
           <GraphView dept={dept || null} />
         ) : (
           <FilesView folderPath={folderPath} />
