@@ -94,7 +94,8 @@ async function jsonOrThrow(res: Response, expectStatus = 200): Promise<unknown> 
         name: "cross-app-smoke",
         actor_id: "smoke-op",
         member_type: "operator",
-        grants: [{ op: "r", pattern: "**" }],
+        // Grant patterns are absolute ctx:// URIs scoped to the workspace.
+        grants: [{ op: "read", pattern: `ctx://${WS}/**` }],
       }),
     });
     return jsonOrThrow(r, 201);
