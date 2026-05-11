@@ -14,7 +14,7 @@ import { ActorChip } from "./ActorChip";
 import { edgeColor } from "@/lib/depts";
 
 export function DetailPanel() {
-  const { org, artifacts, edges, selectedUri, setSelectedUri, setViewerUri } = useDashboard();
+  const { org, artifacts, edges, selectedUri, setSelectedUri, setViewerUri, refresh } = useDashboard();
   const [version, setVersion] = useState<Version | null>(null);
   const [content, setContent] = useState<string | null>(null);
   const [extracted, setExtracted] = useState(false);
@@ -88,6 +88,30 @@ export function DetailPanel() {
           >
             Open
           </button>
+          {!org.isDemo && (
+            <button
+              className="cv-btn"
+              style={{ fontSize: 11, padding: "3px 9px", color: "#b91c1c" }}
+              onClick={async () => {
+                if (!confirm(`Delete "${a.name}"? This soft-deletes; the artifact can be recovered from the daemon if needed.`)) return;
+                try {
+                  await artifactsApi.remove(org.id, a.uri);
+                  // Close the panel and let the SSE subscription
+                  // refresh the catalog. (DashboardContext listens for
+                  // artifact.deleted events.)
+                  setSelectedUri(null);
+                  // Also call refresh as a fallback in case the SSE
+                  // event misses (we're optimistic but not lazy).
+                  refresh();
+                } catch (e) {
+                  alert(`Delete failed: ${(e as Error).message}`);
+                }
+              }}
+              title="Delete this artifact"
+            >
+              Delete
+            </button>
+          )}
           <button className="cv-detail-close" onClick={() => setSelectedUri(null)}>
             ×
           </button>
