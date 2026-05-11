@@ -7,6 +7,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useDashboard } from "@/contexts/DashboardContext";
 import { Logo } from "@/components/Logo";
 import { ChatToggle } from "./ChatToggle";
+import { ThemeToggle } from "./ThemeToggle";
 
 export function Header() {
   const { org, artifacts, edges, workers } = useDashboard();
@@ -79,6 +80,7 @@ export function Header() {
           <span>{depts} depts</span>
         </div>
         <div className="cv-clock">{clock}</div>
+        <ThemeToggle />
         <ChatToggle />
         <button
           className="cv-btn cv-btn-ghost"

@@ -5,95 +5,118 @@
    Source: proto/dashboard/index.html (handoff).
    ============================================================ */
 
-/* LIGHT */
+/* LIGHT — aligned with MetisOS (agentpattern repo) design tokens so the two
+ * products read as one company. See agentpattern/app/globals.css for source
+ * of truth. Differences from MetisOS are explicit, kept minimal, and noted. */
 :root {
-  --bg-0: #ffffff;
-  --bg-1: #fafafa;
-  --bg-2: #ffffff;
-  --bg-soft: #f5f5f4;
-  --bg-panel: #fafafa;
-  --border: #e7e5e4;
-  --border-soft: #f1f0ee;
-  --border-strong: #d6d3d1;
-  /* Text scale tuned for WCAG AA at body sizes on a #fafafa-ish background.
-   * Old values (#78716c text-3, #a8a29e text-4) were 4.5:1 and 2.5:1 — many
-   * UI labels read as "all grayed out." Each step is now ≥4.5:1 against bg-0.
-   * Hierarchy preserved by shifting the whole ramp one tier toward primary. */
-  --text-1: #1c1917;  /* primary       — 16.5:1 */
-  --text-2: #3f3a36;  /* strong body   — 11.5:1 (was 7.0:1) */
-  --text-3: #57534e;  /* secondary     —  7.0:1 (was 4.5:1) */
-  --text-4: #6f6963;  /* tertiary      —  5.2:1 (was 2.5:1) */
-  --text-5: #a8a29e;  /* hint / placeholder only — 2.5:1, never for content */
-  --accent: #c89b6a;
-  --accent-soft: rgba(200, 155, 106, 0.14);
-  --accent-line: rgba(200, 155, 106, 0.35);
-  --accent-text: #8b6232;
-  --agent: #3ecf8e;
-  --write: #1f6feb;
-  --write-soft: rgba(31, 111, 235, 0.08);
-  --write-line: rgba(31, 111, 235, 0.3);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.04);
-  --grid-dot: rgba(0, 0, 0, 0.06);
-  --code-bg: #fafafa;
-  --code-border: #e7e5e4;
-  --syntax-keyword: #15803d;
-  --syntax-string: #1c1917;
-  --syntax-comment: #a8a29e;
+  --bg-0: #f6f3ec;   /* page bg — MetisOS --bg */
+  --bg-1: #fbf9f4;   /* secondary panel — MetisOS --bg-elev */
+  --bg-2: #ffffff;   /* cards / raised — MetisOS --bg-elev-2 */
+  --bg-soft: #f1ece0; /* MetisOS --surface-2 */
+  --bg-panel: #fbf9f4;
+  /* Borders — MetisOS uses ink-based rgba lines for warmth instead of
+   * fixed cool grays. The rgba approach lets the line tone with whatever
+   * surface sits underneath. */
+  --border: rgba(20, 16, 10, 0.12);
+  --border-soft: rgba(20, 16, 10, 0.08);
+  --border-strong: rgba(20, 16, 10, 0.18);
+  /* Ink ramp — matches MetisOS --ink / --ink-2 / --ink-3 / --ink-4. The
+   * old WCAG-tuned scale is preserved in spirit (each tier visibly distinct
+   * on the cream bg) but values come from MetisOS so secondary text reads
+   * identical in both products. */
+  --text-1: #1a1612;  /* MetisOS --ink */
+  --text-2: #3f3a32;  /* derived — between --ink and --ink-2 for body emphasis */
+  --text-3: #534b40;  /* MetisOS --ink-2 */
+  --text-4: #8a8275;  /* MetisOS --ink-3 */
+  --text-5: #b8b0a0;  /* MetisOS --ink-4 */
+  /* Bronze accent — MetisOS --bronze / --bronze-deep. Same hue Christian
+   * uses on the MetisOS chat header italic and operator avatars. */
+  --accent: #b68c5a;
+  --accent-soft: rgba(182, 140, 90, 0.15);
+  --accent-line: rgba(182, 140, 90, 0.35);
+  --accent-text: #8e6a3f;
+  --agent: #22c55e;  /* MetisOS --online-dim */
+  --write: #b68c5a;  /* MetisOS unifies writes under bronze, not a separate blue */
+  --write-soft: rgba(182, 140, 90, 0.10);
+  --write-line: rgba(182, 140, 90, 0.30);
+  /* Shadow — MetisOS uses a warm tinted shadow ("--shadow-design") that
+   * reads as soft drop with a cream highlight. Reproduced here. */
+  --shadow-sm: 0 1px 2px rgba(60, 42, 18, 0.06);
+  --shadow-md: 0 1px 0 rgba(255, 255, 255, 0.6) inset, 0 4px 12px -4px rgba(60, 42, 18, 0.10);
+  --shadow-lg: 0 1px 0 rgba(255, 255, 255, 0.6) inset, 0 12px 32px -16px rgba(60, 42, 18, 0.18);
+  --grid-dot: rgba(20, 16, 10, 0.06);
+  --code-bg: #fbf9f4;
+  --code-border: rgba(20, 16, 10, 0.08);
+  --syntax-keyword: #8e6a3f;
+  --syntax-string: #1a1612;
+  --syntax-comment: #b8b0a0;
   --node-bg: #ffffff;
   --legend-bg: rgba(255, 255, 255, 0.92);
   --header-bg: #ffffff;
-  --pill-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.04);
+  --pill-shadow: inset 0 0 0 1px rgba(20, 16, 10, 0.04);
+  /* Three font roles. --font-body (Inter) for prose. --font-display
+   * (Instrument Serif) for editorial H1s, italic emphasis, big numerals.
+   * --font-ui (DM Sans) stays as the workhorse for tabular chrome where
+   * Inter feels too prose-y (table rows, status pills, dense data UIs). */
+  --font-body: var(--font-inter), "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
   --font-ui: var(--font-dm-sans), "DM Sans", system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, monospace;
+  /* --ink is the universal "dark anchor" — primary CTAs, logo tile, terminal
+   * panels, footer marks. Holds steady across light and dark modes so the
+   * brand reads the same everywhere. */
+  --ink: #1a1612;
+  --ink-soft: #2a2522;
   --row-pad: 14px;
   --view-pad: 28px;
 }
 
-/* DARK */
+/* DARK — aligned with MetisOS dark theme. Cool neutral backgrounds
+ * (#0B0B0D / #131317 / #1A1A20) anchored by the bronze accent — the
+ * accent provides warmth instead of the bg itself. This avoids the
+ * warm-on-warm trap where the accent disappears against a cream/coffee
+ * background. See agentpattern/app/globals.css [data-theme='dark']. */
 [data-theme="dark"] {
-  --bg-0: #060a12;
-  --bg-1: #080c14;
-  --bg-2: #0b1120;
-  --bg-soft: rgba(255, 255, 255, 0.03);
-  --bg-panel: #080c14;
-  --border: #1e293b;
-  --border-soft: #111a2b;
-  --border-strong: #334155;
-  /* Dark-mode mirror — each tier lifted so secondary/tertiary content stays
-   * legible on the #060a12 background. Old text-3 #64748b was 5.4:1; text-4
-   * #475569 was 3.0:1 (subpar). New ramp keeps the visual hierarchy but
-   * pushes every body-content tier above 4.5:1. */
-  --text-1: #f1f5f9;  /* primary    — 16.7:1 */
-  --text-2: #cbd5e1;  /* strong     — 12.1:1 (was 7.5:1) */
-  --text-3: #94a3b8;  /* secondary  —  7.5:1 (was 5.4:1) */
-  --text-4: #7a8aa3;  /* tertiary   —  5.5:1 (was 3.0:1) */
-  --text-5: #475569;  /* hint only — never for content */
-  --accent: #d4a578;
-  --accent-soft: rgba(212, 165, 120, 0.12);
-  --accent-line: rgba(212, 165, 120, 0.4);
-  --accent-text: #d4a578;
-  --agent: #22c55e;
-  --write: #0ea5e9;
-  --write-soft: rgba(14, 165, 233, 0.08);
-  --write-line: rgba(14, 165, 233, 0.35);
+  --bg-0: #0b0b0d;          /* MetisOS --bg */
+  --bg-1: #131317;          /* MetisOS --bg-elev */
+  --bg-2: #1a1a20;          /* MetisOS --bg-elev-2 */
+  --bg-soft: rgba(255, 255, 255, 0.04);
+  --bg-panel: #131317;
+  --border: rgba(255, 255, 255, 0.12);
+  --border-soft: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  /* Ink ramp — cool white, matches MetisOS exactly. */
+  --text-1: #ececee;         /* MetisOS --ink */
+  --text-2: #d4d4d8;         /* derived, between --ink and --ink-2 */
+  --text-3: #b8b8be;         /* MetisOS --ink-2 */
+  --text-4: #74747c;         /* MetisOS --ink-3 */
+  --text-5: #4a4a52;         /* MetisOS --ink-4 */
+  /* Bronze accent — same hue as light mode, slightly lifted for dark-bg
+   * legibility. Gold-glow used for hover/strong states. */
+  --accent: #b68c5a;         /* MetisOS --bronze */
+  --accent-soft: rgba(182, 140, 90, 0.20);
+  --accent-line: rgba(182, 140, 90, 0.40);
+  --accent-text: #e8c794;    /* MetisOS --gold-glow — lifted for dark */
+  --agent: #4ade80;          /* MetisOS --online */
+  --write: #b68c5a;          /* bronze unifies in dark mode too */
+  --write-soft: rgba(182, 140, 90, 0.15);
+  --write-line: rgba(182, 140, 90, 0.4);
   --shadow-sm: none;
-  --shadow-md: none;
-  --shadow-lg: none;
-  --grid-dot: rgba(148, 163, 184, 0.07);
-  --code-bg: #080c14;
-  --code-border: #1e293b;
-  --syntax-keyword: #0ea5e9;
-  --syntax-string: #cbd5e1;
-  --syntax-comment: #334155;
-  --node-bg: #0b1120;
-  --legend-bg: rgba(8, 12, 20, 0.85);
-  --header-bg: #060a12;
+  --shadow-md: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 16px -8px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 24px 48px -24px rgba(0, 0, 0, 0.6);
+  --grid-dot: rgba(255, 255, 255, 0.05);
+  --code-bg: #16161b;
+  --code-border: rgba(255, 255, 255, 0.07);
+  --syntax-keyword: #e8c794;
+  --syntax-string: #d4d4d8;
+  --syntax-comment: #4a4a52;
+  --node-bg: #1a1a20;
+  --legend-bg: rgba(11, 11, 13, 0.92);
+  --header-bg: #0b0b0d;
   --pill-shadow: none;
 }
 
-[data-accent="metis"]   { --accent: #c89b6a; --accent-soft: rgba(200,155,106,0.14); --accent-line: rgba(200,155,106,0.35); --accent-text: #8b6232; }
+[data-accent="metis"]   { --accent: #b68c5a; --accent-soft: rgba(182,140,90,0.14); --accent-line: rgba(182,140,90,0.35); --accent-text: #8e6a3f; }
 [data-accent="emerald"] { --accent: #3ecf8e; --accent-soft: rgba(62,207,142,0.12);  --accent-line: rgba(62,207,142,0.3);   --accent-text: #15803d; }
 [data-accent="blue"]    { --accent: #1f6feb; --accent-soft: rgba(31,111,235,0.1);   --accent-line: rgba(31,111,235,0.3);   --accent-text: #1f6feb; }
 [data-accent="violet"]  { --accent: #7c3aed; --accent-soft: rgba(124,58,237,0.1);   --accent-line: rgba(124,58,237,0.3);   --accent-text: #6d28d9; }
@@ -122,67 +145,378 @@ html, body {
 button { background: none; border: none; padding: 0; margin: 0; color: inherit; font: inherit; cursor: pointer; }
 .mono { font-family: var(--font-mono); }
 
+/* ============================================================
+   EDITORIAL HELPERS
+   Generic building blocks ported from the landing page so any
+   surface can use them. The landing-specific .cv-landing-* rules
+   below remain (they hardcode the cream/ink colors for the
+   pre-auth experience), but anything inside the app can reach
+   for these helpers and pick up the right theme tokens
+   automatically.
+   ============================================================ */
+
+/* Eyebrow — small uppercase mono label. Use above a display H1 or
+   to flag section type (e.g. "WORKSPACES · 1 · DEMO READY"). */
+.cv-eyebrow {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px; letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent-text);
+}
+.cv-eyebrow .dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent);
+}
+
+/* Display heading — Instrument Serif, used for the lobby greeting,
+   landing hero, section openers. <em> renders italic in the accent. */
+.cv-h-display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 64px; line-height: 1.04; letter-spacing: -0.02em;
+  margin: 14px 0 18px;
+  color: var(--text-1);
+  text-wrap: balance;
+}
+.cv-h-display em {
+  font-style: italic; color: var(--accent-text);
+}
+.cv-h-display-sm {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 32px; line-height: 1.1; letter-spacing: -0.015em;
+  margin: 0 0 8px;
+  color: var(--text-1);
+}
+.cv-h-display-sm em { font-style: italic; color: var(--accent-text); }
+
+/* Display numeral — big serif number with a mono caption underneath.
+   Used in the lobby stat strip and across cards. */
+.cv-stat-numeral {
+  font-family: var(--font-display);
+  font-size: 32px; line-height: 1;
+  color: var(--text-1);
+}
+.cv-stat-label {
+  font-family: var(--font-mono);
+  font-size: 10px; letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-4);
+  margin-top: 6px;
+}
+
+/* Terminal panel — dark ink surface with optional title bar and
+   meta footer. Used on the landing hero and the lobby right column. */
+.cv-terminal-panel {
+  background: var(--ink);
+  border-radius: 14px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 22px 50px -28px rgba(28, 25, 23, 0.55);
+  overflow: hidden;
+}
+.cv-terminal-panel-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.cv-terminal-panel-dots { display: flex; gap: 6px; }
+.cv-terminal-panel-dots i {
+  width: 10px; height: 10px;
+  border-radius: 50%; background: #3d3531;
+  display: block;
+}
+.cv-terminal-panel-title {
+  font-family: var(--font-mono);
+  font-size: 11px; color: #a8a29e;
+}
+.cv-terminal-panel-body {
+  padding: 22px 22px 6px;
+  font-family: var(--font-mono);
+  font-size: 12.5px; line-height: 1.8;
+  color: #d6d3d1;
+  white-space: pre-wrap;
+}
+.cv-terminal-panel-body .pr { color: #b68c5a; }
+.cv-terminal-panel-body .cm { color: #78716c; }
+.cv-terminal-panel-body .kw { color: #e7c08a; }
+.cv-terminal-panel-body .st { color: #cfe9c9; }
+.cv-terminal-panel-body .ok { color: #3ecf8e; }
+.cv-terminal-panel-body .out { color: #a8a29e; }
+.cv-terminal-panel-body .blink {
+  display: inline-block;
+  width: 7px; height: 14px;
+  background: #b68c5a;
+  vertical-align: -2px;
+  animation: cv-blink 1s steps(2) infinite;
+}
+@keyframes cv-blink { 50% { opacity: 0; } }
+.cv-terminal-panel-meta {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 14px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-family: var(--font-mono);
+  font-size: 10.5px; color: #78716c; letter-spacing: 0.06em;
+}
+
+/* Metis mark — the "Powered by MetisOS" tile used in footers. */
+.cv-mark-metis {
+  display: inline-flex; gap: 8px; align-items: center;
+  font-family: var(--font-mono);
+  font-size: 11px; color: var(--text-4);
+}
+.cv-mark-metis .m {
+  width: 16px; height: 16px; border-radius: 4px;
+  background: var(--ink); color: #f6f3ec;
+  display: grid; place-items: center;
+  font-family: var(--font-display);
+  font-size: 11px;
+}
+
+/* Ink CTA — primary action pill anchored to the dark color. The
+   landing's "Start free →" button. Drop-in on any surface. */
+.cv-btn-ink {
+  padding: 11px 18px; border-radius: 10px;
+  background: var(--ink); color: #f6f3ec;
+  text-decoration: none; font-weight: 500; font-size: 14px;
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 1px solid var(--ink);
+  cursor: pointer;
+}
+.cv-btn-ink:hover { background: var(--ink-soft); border-color: var(--ink-soft); }
+.cv-btn-ink-sm { padding: 8px 14px; font-size: 13px; border-radius: 8px; }
+
+
 body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
 
 /* ============================================================
    LANDING + AUTH
    ============================================================ */
-.cv-landing { min-height: 100vh; display: flex; flex-direction: column; }
-.cv-landing-hero { padding: 72px 28px 56px; max-width: 880px; margin: 0 auto; }
-.cv-landing-eyebrow {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  color: var(--accent-text);
-  margin-bottom: 18px;
+/* ────────────────────────────────────────────────────────────────────────
+   LANDING PAGE — editorial + terminal layout
+   Ports the Variant A design from the Anthropic Design handoff bundle.
+   Inter for UI, Instrument Serif for the headline + display numerals.
+   ──────────────────────────────────────────────────────────────────────── */
+.cv-landing {
+  min-height: 100vh;
+  background: #f6f3ec;
+  color: #1a1612;
+  font-family: var(--font-inter), "Inter", ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
-.cv-landing-h1 {
-  font-size: 38px; font-weight: 700;
-  letter-spacing: -0.8px; line-height: 1.1;
-  margin: 0 0 18px;
-  color: var(--text-1);
+.cv-landing .serif {
+  font-family: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
+  font-weight: 400;
 }
-.cv-landing-sub {
-  font-size: 16px; line-height: 1.55;
-  color: var(--text-2);
-  max-width: 680px; margin: 0 0 28px;
+/* Full-bleed page — was a centered card in the design preview because the
+ * mockup stacked multiple variants. In production we span the viewport so
+ * the editorial layout breathes. */
+.cv-landing-frame {
+  width: 100%;
+  background: #f6f3ec;
 }
-.cv-landing-ctas { display: flex; gap: 10px; flex-wrap: wrap; }
-.cv-landing-feature-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 14px;
-  padding: 0 28px 56px;
-  max-width: 1080px;
-  margin: 0 auto;
+/* Nav + footer: full-bleed, edge-flush content with side padding. Logo lands
+ * in the left corner, Lobby/CTA in the right corner. */
+.cv-landing-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 22px 56px;
+  border-bottom: 1px solid #f1f0ee;
   width: 100%;
 }
-.cv-landing-feature {
-  border: 1px solid var(--border);
-  background: var(--bg-2);
-  padding: 22px 22px;
-  border-radius: 6px;
-  box-shadow: var(--shadow-sm);
+.cv-landing-nav-brand { display: flex; align-items: center; gap: 12px; }
+.cv-landing-nav-wm {
+  font-family: var(--font-instrument-serif), "Instrument Serif", serif;
+  font-size: 21px; letter-spacing: -0.01em;
 }
-.cv-landing-feature-title {
-  font-size: 14px; font-weight: 600; margin: 0 0 8px;
-  color: var(--text-1);
-  letter-spacing: -0.2px;
+.cv-landing-nav-links {
+  display: flex; gap: 28px;
+  color: #44403c; font-size: 14px;
 }
-.cv-landing-feature-body {
-  font-size: 13px; line-height: 1.55; color: var(--text-2); margin: 0;
+.cv-landing-nav-links a {
+  color: inherit; text-decoration: none;
 }
-.cv-landing-foot {
-  margin-top: auto;
-  padding: 22px 28px;
-  border-top: 1px solid var(--border);
+.cv-landing-nav-links a:hover { color: #1a1612; }
+.cv-landing-nav-cta {
+  padding: 8px 14px; border-radius: 8px;
+  background: #1a1612; color: #f6f3ec;
+  font-size: 13px; font-weight: 500; text-decoration: none;
+}
+.cv-landing-nav-cta:hover { opacity: 0.92; }
+.cv-landing-nav-signin {
+  font-size: 13px; color: #44403c; text-decoration: none;
+}
+.cv-landing-nav-signin:hover { color: #1a1612; }
+
+/* hero — full-bleed, capped at a wide max so the right-side terminal lands
+ * in the visual frame on big monitors without stretching to absurd widths.
+ * Inner column gets its own max-width via .cv-landing-h1/.cv-landing-lede so
+ * the headline + lede stay readable. */
+.cv-landing-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 72px;
+  padding: 96px 56px 80px;
+  align-items: start;
+  width: 100%;
+  max-width: 1640px;
+  margin: 0 auto;
+}
+.cv-landing-eyebrow {
+  display: inline-flex; align-items: center; gap: 10px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-4);
-  text-align: center;
+  font-size: 11px; letter-spacing: 0.18em;
+  text-transform: uppercase; color: #8e6a3f;
+}
+.cv-landing-eyebrow .dot {
+  width: 6px; height: 6px;
+  border-radius: 50%; background: #b68c5a;
+}
+.cv-landing-h1 {
+  font-family: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  font-size: 72px; line-height: 1.02; letter-spacing: -0.02em;
+  margin: 18px 0 22px;
+  color: #1a1612;
+  max-width: 760px;
+  text-wrap: balance;
+}
+.cv-landing-h1 em {
+  font-style: italic; color: #8e6a3f;
+}
+.cv-landing-lede {
+  font-size: 18px; line-height: 1.55;
+  color: #44403c;
+  max-width: 520px; margin: 0 0 30px;
+}
+.cv-landing-actions {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+}
+.cv-landing-btn-primary {
+  padding: 13px 20px; border-radius: 10px;
+  background: #1a1612; color: #f6f3ec;
+  text-decoration: none; font-weight: 500; font-size: 14px;
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 1px solid #1a1612;
+}
+.cv-landing-btn-primary:hover { background: #2a2522; }
+.cv-landing-btn-secondary {
+  padding: 13px 18px; border-radius: 10px;
+  background: #ffffff; color: #1a1612;
+  border: 1px solid #e7e5e4;
+  text-decoration: none; font-weight: 500; font-size: 14px;
+}
+.cv-landing-btn-secondary:hover { border-color: #d6d3d1; }
+.cv-landing-btn-ghost {
+  padding: 13px 8px;
+  color: #44403c; text-decoration: none;
+  font-size: 14px; font-weight: 500;
+}
+.cv-landing-btn-ghost:hover { color: #1a1612; }
+
+/* stats row */
+.cv-landing-stats {
+  display: flex; gap: 42px;
+  margin-top: 48px; padding-top: 28px;
+  border-top: 1px solid #f1f0ee;
+}
+.cv-landing-stat .n {
+  font-family: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
+  font-size: 32px; line-height: 1; color: #1a1612;
+}
+.cv-landing-stat .l {
+  font-family: var(--font-mono);
+  font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase;
+  color: #6f6963;
+  margin-top: 8px;
 }
 
+/* terminal */
+.cv-landing-term {
+  background: #1a1612; border-radius: 14px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 22px 50px -28px rgba(28, 25, 23, 0.55);
+  overflow: hidden;
+}
+.cv-landing-term-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.cv-landing-term-dots { display: flex; gap: 6px; }
+.cv-landing-term-dots i {
+  width: 10px; height: 10px;
+  border-radius: 50%; background: #3d3531;
+  display: block;
+}
+.cv-landing-term-title {
+  font-family: var(--font-mono);
+  font-size: 11px; color: #a8a29e;
+}
+.cv-landing-term-body {
+  padding: 22px 22px 6px;
+  font-family: var(--font-mono);
+  font-size: 12.5px; line-height: 1.8;
+  color: #d6d3d1;
+  white-space: pre-wrap;
+}
+.cv-landing-term-body .pr { color: #b68c5a; }
+.cv-landing-term-body .cm { color: #78716c; }
+.cv-landing-term-body .kw { color: #e7c08a; }
+.cv-landing-term-body .st { color: #cfe9c9; }
+.cv-landing-term-body .ok { color: #3ecf8e; }
+.cv-landing-term-body .out { color: #a8a29e; }
+.cv-landing-term-body .blink {
+  display: inline-block;
+  width: 7px; height: 14px;
+  background: #b68c5a;
+  vertical-align: -2px;
+  animation: cv-landing-blink 1s steps(2) infinite;
+}
+@keyframes cv-landing-blink { 50% { opacity: 0; } }
+.cv-landing-term-meta {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 14px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-family: var(--font-mono);
+  font-size: 10.5px; color: #78716c; letter-spacing: 0.06em;
+}
+
+/* footer */
+.cv-landing-footer {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 22px 56px;
+  border-top: 1px solid #f1f0ee;
+  font-family: var(--font-mono);
+  font-size: 11px; color: #6f6963;
+  width: 100%;
+}
+.cv-landing-footer .pwr {
+  display: inline-flex; gap: 8px; align-items: center;
+}
+.cv-landing-footer .pwr .m {
+  width: 16px; height: 16px;
+  border-radius: 4px;
+  background: #1a1612; color: #f6f3ec;
+  display: grid; place-items: center;
+  font-family: var(--font-instrument-serif), "Instrument Serif", serif;
+  font-size: 11px;
+}
+
+@media (max-width: 980px) {
+  .cv-landing-hero {
+    grid-template-columns: 1fr;
+    padding: 48px 28px;
+    gap: 32px;
+  }
+  .cv-landing-h1 { font-size: 48px; }
+  .cv-landing-nav { padding: 18px 24px; }
+  .cv-landing-nav-links { display: none; }
+  .cv-landing-footer { padding: 18px 24px; flex-wrap: wrap; gap: 8px; }
+}
 .cv-auth-shell {
   min-height: 100vh;
   display: flex; align-items: center; justify-content: center;
@@ -463,7 +797,7 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
 }
 .cv-btn:hover { background: var(--bg-soft); border-color: var(--border-strong); }
 .cv-btn-primary { background: var(--accent); color: white; border-color: var(--accent); }
-[data-theme="dark"] .cv-btn-primary { color: #060a12; }
+[data-theme="dark"] .cv-btn-primary { color: #0b0b0d; }
 .cv-btn-primary:hover { background: var(--accent); opacity: 0.9; }
 .cv-btn-ghost { background: transparent; border-color: transparent; box-shadow: none; }
 .cv-btn-ghost:hover { background: var(--bg-soft); }
@@ -1443,67 +1777,131 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
 .cv-create-org-btn:hover { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
 
 /* LOBBY (post-login greeting + workspace picker) */
+/* ============================================================
+   LOBBY — editorial layout shared with the landing page.
+   Full-bleed nav and footer (56px side padding) bracket a
+   bounded body (1640px cap) split into two columns:
+     - Left: greeting + workspace cards + demo strip
+     - Right: terminal panel (live "what's in your vault")
+   Dark ink anchor lives in the nav CTA, the cv tile logo, and
+   the terminal panel — so the warm cream doesn't fight itself.
+   ============================================================ */
 .cv-lobby-shell {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
   background: var(--bg-0);
+  font-family: var(--font-body);
+  color: var(--text-1);
 }
 .cv-lobby-head {
-  padding: 22px 28px;
+  padding: 22px 56px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-soft);
+  width: 100%;
+}
+.cv-lobby-head-brand {
+  display: flex; align-items: center; gap: 10px;
+  text-decoration: none; color: inherit;
+}
+.cv-lobby-head-wm {
+  font-family: var(--font-display);
+  font-size: 18px; line-height: 1;
+  letter-spacing: -0.01em;
+  color: var(--text-1);
+}
+.cv-lobby-head-right {
+  display: flex; align-items: center; gap: 14px;
+}
+.cv-lobby-head-email {
+  font-family: var(--font-mono);
+  font-size: 12.5px; color: var(--text-4);
+}
+.cv-lobby-head-icon {
+  width: 30px; height: 30px;
+  display: grid; place-items: center;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  text-decoration: none;
+  border: 1px solid transparent;
+  transition: background 120ms, color 120ms, border-color 120ms;
+}
+.cv-lobby-head-icon:hover {
+  background: var(--bg-soft);
+  color: var(--text-1);
+  border-color: var(--border);
 }
 .cv-lobby-body {
   flex: 1;
-  padding: 64px 28px 80px;
-  max-width: 880px;
-  margin: 0 auto;
   width: 100%;
+  max-width: 1640px;
+  margin: 0 auto;
+  padding: 72px 56px 56px;
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  column-gap: 64px;
+  row-gap: 48px;
+  align-items: start;
+}
+.cv-lobby-hero {
+  display: flex; flex-direction: column;
+  gap: 12px;
 }
 .cv-lobby-greeting {
-  font-size: 32px;
-  font-weight: 600;
-  margin: 0 0 6px;
-  letter-spacing: -0.5px;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 64px; line-height: 1.04;
+  letter-spacing: -0.02em;
+  margin: 6px 0 0;
   color: var(--text-1);
+  text-wrap: balance;
+}
+.cv-lobby-greeting em {
+  font-style: italic; color: var(--accent-text);
 }
 .cv-lobby-sub {
+  font-size: 16px; line-height: 1.55;
   color: var(--text-3);
-  font-size: 14px;
-  margin: 0 0 40px;
-  max-width: 540px;
+  margin: 6px 0 0;
+  max-width: 480px;
+}
+.cv-lobby-aside {
+  align-self: stretch;
+  display: flex; flex-direction: column;
+  min-height: 360px;
 }
 .cv-lobby-section {
-  margin-bottom: 48px;
+  grid-column: 1 / -1;
+  margin: 0;
 }
 .cv-lobby-section-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 16px;
+  margin: 0 0 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-soft);
 }
 .cv-lobby-section-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-2);
+  font-family: var(--font-display);
+  font-size: 28px; line-height: 1; letter-spacing: -0.015em;
+  font-weight: 400;
+  color: var(--text-1);
   margin: 0;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  font-family: var(--font-mono);
 }
-.cv-lobby-add-btn {
-  font-size: 12px;
-  padding: 6px 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.cv-lobby-section-meta {
+  font-family: var(--font-mono);
+  font-size: 11px; letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-4);
 }
 .cv-lobby-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 14px;
 }
 .cv-lobby-card {
@@ -1511,16 +1909,17 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
   flex-direction: column;
   gap: 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-1);
-  padding: 16px 18px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  padding: 18px 20px 16px;
   text-decoration: none;
   color: inherit;
-  transition: border-color 120ms, transform 120ms;
+  transition: border-color 120ms, transform 120ms, box-shadow 120ms;
 }
 .cv-lobby-card:hover {
-  border-color: var(--accent);
+  border-color: var(--text-1);
   transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
 }
 .cv-lobby-card-row {
   display: flex;
@@ -1528,27 +1927,36 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
   justify-content: space-between;
 }
 .cv-lobby-card-glyph {
-  width: 36px;
-  height: 36px;
-  border-radius: 6px;
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  width: 32px; height: 32px;
+  border-radius: 7px;
+  background: var(--ink);
+  color: #f6f3ec;
+  display: grid; place-items: center;
+  font-family: var(--font-display);
+  font-size: 14px; line-height: 1;
+  letter-spacing: 0;
+}
+.cv-lobby-card-badge {
   font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.4px;
+  font-size: 10px; letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-4);
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
 }
 .cv-lobby-card-name {
-  font-weight: 600;
-  font-size: 15px;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 22px; line-height: 1.1;
+  letter-spacing: -0.015em;
   color: var(--text-1);
+  margin-top: 2px;
 }
 .cv-lobby-card-desc {
   font-size: 13px;
-  color: var(--text-2);
+  color: var(--text-3);
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1557,137 +1965,172 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
 }
 .cv-lobby-card-desc-muted {
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-3);
+  font-size: 11px;
+  color: var(--text-4);
 }
 .cv-lobby-card-stats {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--text-3);
-  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 18px;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
 }
-.cv-lobby-card-stat strong {
-  color: var(--text-2);
-  font-weight: 600;
+.cv-lobby-card-stat {
+  display: flex; flex-direction: column;
 }
-.cv-lobby-card-stat-sep {
+.cv-lobby-card-stat-n {
+  font-family: var(--font-display);
+  font-size: 22px; line-height: 1;
+  color: var(--text-1);
+}
+.cv-lobby-card-stat-l {
+  font-family: var(--font-mono);
+  font-size: 9.5px; letter-spacing: 0.16em;
+  text-transform: uppercase;
   color: var(--text-4);
+  margin-top: 6px;
 }
 .cv-lobby-card-stat-muted {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-4);
   font-style: italic;
 }
-.cv-lobby-empty-card {
-  width: 100%;
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  padding: 22px 24px;
+.cv-lobby-add {
+  display: flex; flex-direction: column;
+  align-items: flex-start; justify-content: center;
+  gap: 10px;
+  padding: 22px;
   border: 1px dashed var(--border-strong);
-  border-radius: 8px;
-  background: var(--bg-1);
+  border-radius: 10px;
+  background: transparent;
   cursor: pointer;
   text-align: left;
-  color: inherit;
-  transition: border-color 120ms, background 120ms;
-}
-.cv-lobby-empty-card:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.cv-lobby-empty-glyph {
-  width: 36px;
-  height: 36px;
-  border-radius: 6px;
-  background: var(--bg-2);
   color: var(--text-2);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
+  transition: border-color 120ms, background 120ms, color 120ms;
 }
-.cv-lobby-empty-title {
-  font-size: 14px;
-  font-weight: 600;
+.cv-lobby-add:hover {
+  border-color: var(--text-1);
   color: var(--text-1);
-  margin-bottom: 4px;
+  background: var(--bg-soft);
 }
-.cv-lobby-empty-sub {
+.cv-lobby-add-glyph {
+  width: 26px; height: 26px;
+  display: grid; place-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+}
+.cv-lobby-add-title {
+  font-family: var(--font-display);
+  font-size: 22px; line-height: 1.1;
+  letter-spacing: -0.015em;
+  color: inherit;
+}
+.cv-lobby-add-sub {
+  font-size: 12.5px;
+  color: var(--text-4);
+  line-height: 1.5;
+  max-width: 260px;
+}
+.cv-lobby-create-form {
+  margin-top: 14px;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-2);
+}
+/* Demo strip — single horizontal row, editorial rhythm.
+   Distinct from a card grid item so it reads as "a place to go try
+   the product" not "another workspace you own." */
+.cv-lobby-demo {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 24px;
+  padding: 22px 26px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-2);
+  text-decoration: none;
+  color: inherit;
+  transition: border-color 120ms, transform 120ms, box-shadow 120ms;
+}
+.cv-lobby-demo:hover {
+  border-color: var(--text-1);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
+}
+.cv-lobby-demo-glyph {
+  width: 44px; height: 44px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  display: grid; place-items: center;
+  font-family: var(--font-display);
+  font-size: 18px; line-height: 1;
+}
+.cv-lobby-demo-text {
+  display: flex; flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.cv-lobby-demo-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10px; letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent-text);
+}
+.cv-lobby-demo-title {
+  font-family: var(--font-display);
+  font-size: 22px; line-height: 1.1;
+  letter-spacing: -0.015em;
+  color: var(--text-1);
+}
+.cv-lobby-demo-sub {
   font-size: 13px;
   color: var(--text-3);
   line-height: 1.5;
 }
-.cv-lobby-create-form {
-  margin-top: 14px;
-  padding: 18px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-1);
-}
-.cv-lobby-demo-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  border: 1px solid var(--accent-line);
-  background: linear-gradient(135deg, var(--accent-soft) 0%, var(--bg-1) 100%);
-  border-radius: 8px;
-  padding: 24px 26px;
-  text-decoration: none;
-  color: inherit;
-  transition: transform 120ms, border-color 120ms;
-}
-.cv-lobby-demo-card:hover {
-  transform: translateY(-1px);
-  border-color: var(--accent);
-}
-.cv-lobby-demo-badge {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--accent-text);
-  align-self: flex-start;
-  padding: 3px 8px;
-  border: 1px solid var(--accent-line);
-  border-radius: 4px;
-  background: var(--bg-1);
-}
-.cv-lobby-demo-title {
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--text-1);
-  letter-spacing: -0.2px;
-  margin-top: 4px;
-}
-.cv-lobby-demo-sub {
-  font-size: 14px;
-  color: var(--text-2);
-  line-height: 1.55;
-  max-width: 560px;
-}
 .cv-lobby-demo-stats {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-  font-size: 13px;
-  color: var(--text-2);
-}
-.cv-lobby-demo-stats strong {
-  color: var(--text-1);
-  font-weight: 600;
+  display: flex; gap: 20px; align-items: baseline;
 }
 .cv-lobby-demo-cta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 12px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--accent-text);
-  align-self: flex-start;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px; letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-1);
+  padding: 12px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  transition: background 120ms, border-color 120ms;
+}
+.cv-lobby-demo:hover .cv-lobby-demo-cta {
+  background: var(--ink);
+  color: #f6f3ec;
+  border-color: var(--ink);
+}
+.cv-lobby-foot {
+  padding: 22px 56px;
+  border-top: 1px solid var(--border-soft);
+  display: flex; align-items: center; justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px; color: var(--text-4);
+  width: 100%;
+}
+
+@media (max-width: 1100px) {
+  .cv-lobby-body {
+    grid-template-columns: 1fr;
+    column-gap: 0;
+    padding: 48px 28px;
+  }
+  .cv-lobby-greeting { font-size: 48px; }
+  .cv-lobby-head, .cv-lobby-foot { padding: 18px 24px; }
 }
 
 /* IMPORT VIEW (bulk import from Drive / Notion / Slack via Arcade.dev) */
@@ -2310,7 +2753,7 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
   background: var(--accent);
   color: white;
 }
-[data-theme="dark"] .cv-chat-cite:hover:not(:disabled) { color: #060a12; }
+[data-theme="dark"] .cv-chat-cite:hover:not(:disabled) { color: #0b0b0d; }
 .cv-chat-cite:disabled { opacity: 0.55; cursor: default; }
 .cv-chat-writes { margin-top: 4px; display: flex; flex-direction: column; gap: 3px; }
 .cv-chat-write {

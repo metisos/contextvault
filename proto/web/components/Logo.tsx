@@ -1,29 +1,37 @@
-// The "CV" mark from the design handoff. SVG so it inherits the accent color.
-export function Logo({ size = 22 }: { size?: number }) {
+// Context Vault wordmark logo — a dark ink-gradient tile with a serif "cv".
+// Same mark on the landing page nav, dashboard header, OrgSwitcher avatar,
+// auth cards, and accept-invite page. Sized per context via the `size` prop.
+
+interface LogoProps {
+  size?: number;
+}
+
+export function Logo({ size = 30 }: LogoProps) {
+  // The two display sizes that show up across the app — 30 in the header /
+  // landing nav, ~22 in tight contexts (chat bubble, lobby card avatars).
+  // Font size scales proportionally so the serif "cv" stays well-centered.
+  const fontSize = Math.round(size * 0.6);
+  const radius = Math.round(size * 0.27);
   return (
-    <svg width={size} height={size} viewBox="0 0 22 22" aria-label="Context Vault">
-      <rect
-        x="0.5"
-        y="0.5"
-        width="21"
-        height="21"
-        rx="4"
-        fill="var(--bg-2)"
-        stroke="var(--accent)"
-        strokeWidth="1.2"
-      />
-      <text
-        x="11"
-        y="14.5"
-        textAnchor="middle"
-        fontFamily="var(--font-mono)"
-        fontSize="10.5"
-        fontWeight="700"
-        fill="var(--accent)"
-        letterSpacing="-0.5"
-      >
-        CV
-      </text>
-    </svg>
+    <div
+      aria-label="Context Vault"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: radius,
+        background: "linear-gradient(140deg, #1a1612, #3d3531)",
+        color: "#f6f3ec",
+        display: "grid",
+        placeItems: "center",
+        fontFamily: "var(--font-instrument-serif), 'Instrument Serif', Georgia, serif",
+        fontWeight: 400,
+        fontSize,
+        lineHeight: 1,
+        flexShrink: 0,
+        userSelect: "none",
+      }}
+    >
+      cv
+    </div>
   );
 }

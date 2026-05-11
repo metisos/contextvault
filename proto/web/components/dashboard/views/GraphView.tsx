@@ -557,21 +557,39 @@ export function GraphView({ dept }: { dept: string | null }) {
         return next;
       });
     };
-    const onUp = () => {
+    const onUp = (e: PointerEvent) => {
       const drag = draggingRef.current;
       if (drag) {
-        setSimNodes((prev) => {
-          if (!prev) return prev;
-          const n = prev.get(drag.id);
-          if (!n) return prev;
-          const next = new Map(prev);
-          next.set(drag.id, { ...n, fx: null, fy: null });
-          return next;
-        });
-        if (!drag.moved) {
-          // Click semantics:
+        if (drag.moved) {
+          // Drag finished — leave the node pinned where it was dropped.
+          // The simulation respects fx/fy as a hard constraint so the
+          // node stays put while related nodes continue to flow around it.
+          // Alt-click on the node to release the pin.
+          alphaRef.current = 0.05;
+        } else if (e.altKey) {
+          // Alt-click on a pinned node releases it back to the force layout.
+          setSimNodes((prev) => {
+            if (!prev) return prev;
+            const n = prev.get(drag.id);
+            if (!n) return prev;
+            const next = new Map(prev);
+            next.set(drag.id, { ...n, fx: null, fy: null });
+            return next;
+          });
+          alphaRef.current = 0.4;
+        } else {
+          // Plain click — release any temporary fx/fy we set on pointer-down
+          // (so the node didn't drift mid-tap) and run the click semantics:
           //   dept / folder → toggle expand
           //   artifact      → open in viewer + select for detail panel
+          setSimNodes((prev) => {
+            if (!prev) return prev;
+            const n = prev.get(drag.id);
+            if (!n) return prev;
+            const next = new Map(prev);
+            next.set(drag.id, { ...n, fx: null, fy: null });
+            return next;
+          });
           const node = hierarchyMap.get(drag.id);
           if (node) {
             if (node.kind === "artifact") {
@@ -758,7 +776,7 @@ export function GraphView({ dept }: { dept: string | null }) {
                   fill={fill}
                   stroke={c}
                   strokeWidth={isSelected ? 2.4 : isExpanded ? 1.8 : 1.4}
-                  style={{ cursor: n.kind === "artifact" ? "pointer" : "grab" }}
+                  style={{ cursor: "grab" }}
                   onPointerDown={(e) => onPointerDown(n.id, e)}
                 />
                 {/* Center label: dept letter / folder slash / artifact letter */}

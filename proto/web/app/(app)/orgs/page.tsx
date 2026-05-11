@@ -18,16 +18,33 @@ interface OrgWithStats extends Org {
 }
 
 function glyph(name: string) {
-  return (name || "??").trim().slice(0, 2).toUpperCase();
+  return (name || "??").trim().slice(0, 2).toLowerCase();
 }
 
-function greetingFor(email?: string | null): string {
-  if (!email) return "Welcome to Context Vault.";
+// "christian.johnson" → "Christian"
+function firstNameFor(email?: string | null): string | null {
+  if (!email) return null;
   const handle = email.split("@")[0];
-  // "christian.johnson" → "Christian"
   const first = handle.split(/[._-]/)[0];
-  if (!first) return "Welcome back.";
-  return `Welcome back, ${first.charAt(0).toUpperCase() + first.slice(1)}.`;
+  if (!first) return null;
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
+function statLine(workspaces: OrgWithStats[]): string {
+  const totals = workspaces.reduce(
+    (acc, w) => {
+      if (!w.stats) return acc;
+      acc.artifacts += w.stats.artifactCount;
+      acc.edges += w.stats.edgeCount;
+      return acc;
+    },
+    { artifacts: 0, edges: 0 },
+  );
+  const parts: string[] = [];
+  parts.push(`${workspaces.length} workspace${workspaces.length === 1 ? "" : "s"}`);
+  if (totals.artifacts) parts.push(`${totals.artifacts} artifact${totals.artifacts === 1 ? "" : "s"}`);
+  if (totals.edges) parts.push(`${totals.edges} typed edges`);
+  return parts.join(" · ");
 }
 
 export default function LobbyPage() {
@@ -40,7 +57,6 @@ export default function LobbyPage() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
 
-  // Load org list + per-org stats (stats are best-effort).
   useEffect(() => {
     let cancelled = false;
     orgsApi
@@ -49,7 +65,6 @@ export default function LobbyPage() {
         if (cancelled) return;
         const initial: OrgWithStats[] = r.orgs.map((o) => ({ ...o, statsLoading: true }));
         setOrgs(initial);
-        // Fan out stats fetches in parallel; tolerate per-org failures.
         const results = await Promise.allSettled(
           r.orgs.map((o) => catalogApi.workspace(o.id)),
         );
@@ -104,138 +119,169 @@ export default function LobbyPage() {
     }
   }
 
+  const firstName = firstNameFor(user?.email);
+  const eyebrow = orgs == null
+    ? "WORKSPACES · LOADING…"
+    : `WORKSPACES · ${statLine(workspaces).toUpperCase()}${demo ? " · DEMO READY" : ""}`;
+
   return (
     <div className="cv-lobby-shell">
       <header className="cv-lobby-head">
-        <Link
-          href="/"
-          style={{ display: "flex", alignItems: "center", gap: 10, textDecoration: "none", color: "inherit" }}
-          aria-label="Context Vault — landing"
-        >
+        <Link href="/" className="cv-lobby-head-brand" aria-label="Context Vault — landing">
           <Logo />
-          <span className="cv-wordmark">Context Vault</span>
+          <span className="cv-lobby-head-wm">Context Vault</span>
         </Link>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <span style={{ fontSize: 13, color: "var(--text-3)" }}>{user?.email}</span>
+        <div className="cv-lobby-head-right">
+          <span className="cv-lobby-head-email">{user?.email}</span>
+          <Link
+            href="/settings"
+            className="cv-lobby-head-icon"
+            aria-label="Settings"
+            title="Settings"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <path
+                d="M13 8.4v-.8l1.3-1-1.3-2.2-1.5.4a4 4 0 0 0-1.4-.8L9.7 2.5h-3.4l-.4 1.5a4 4 0 0 0-1.4.8l-1.5-.4L1.7 6.6 3 7.6v.8l-1.3 1 1.3 2.2 1.5-.4a4 4 0 0 0 1.4.8l.4 1.5h3.4l.4-1.5a4 4 0 0 0 1.4-.8l1.5.4 1.3-2.2-1.3-1Z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </Link>
           <button
             onClick={() => signOut().then(() => router.push("/"))}
-            className="cv-btn cv-btn-ghost"
+            className="cv-lobby-head-icon"
+            aria-label="Sign out"
+            title="Sign out"
           >
-            Sign out
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M6 2H3a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M10 11l3-3-3-3M13 8H6"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
         </div>
       </header>
 
       <main className="cv-lobby-body">
-        <h1 className="cv-lobby-greeting">{greetingFor(user?.email)}</h1>
-        <p className="cv-lobby-sub">
-          Pick a workspace to enter, or explore the demo to see Context Vault running at scale.
-        </p>
+        <div className="cv-lobby-hero">
+          <div className="cv-eyebrow">
+            <span className="dot" />
+            {eyebrow}
+          </div>
+          <h1 className="cv-lobby-greeting">
+            {firstName ? (
+              <>
+                Welcome back, <em>{firstName}</em>.
+              </>
+            ) : (
+              "Welcome to Context Vault."
+            )}
+          </h1>
+          <p className="cv-lobby-sub">
+            Pick a workspace below, or open the demo to see Context Vault running at scale.
+          </p>
+        </div>
+
+        <aside className="cv-lobby-aside">
+          <LobbyTerminal email={user?.email} workspaces={workspaces} demo={demo} />
+        </aside>
 
         {error && (
-          <div className="cv-error" style={{ margin: "0 0 16px" }}>
-            {error}
+          <div className="cv-lobby-section">
+            <div className="cv-error">{error}</div>
           </div>
         )}
 
-        {orgs == null ? (
-          <div className="cv-loading">Loading workspaces…</div>
-        ) : (
+        {orgs && (
           <>
             <section className="cv-lobby-section">
               <div className="cv-lobby-section-head">
                 <h2 className="cv-lobby-section-title">Your workspaces</h2>
-                {!showCreate && workspaces.length > 0 && (
-                  <button
-                    className="cv-btn cv-btn-ghost cv-lobby-add-btn"
-                    onClick={() => setShowCreate(true)}
+                <span className="cv-lobby-section-meta">
+                  {workspaces.length} {workspaces.length === 1 ? "workspace" : "workspaces"}
+                </span>
+              </div>
+
+              <div className="cv-lobby-grid">
+                {workspaces.map((o) => (
+                  <Link
+                    key={o.id}
+                    href={`/orgs/${o.id}/workspace`}
+                    className="cv-lobby-card"
                   >
-                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-                      <path
-                        d="M6 2V10M2 6H10"
-                        stroke="currentColor"
-                        strokeWidth="1.4"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    New workspace
+                    <div className="cv-lobby-card-row">
+                      <span className="cv-lobby-card-glyph">{glyph(o.name)}</span>
+                      <span className="cv-lobby-card-badge">Owner</span>
+                    </div>
+                    <div className="cv-lobby-card-name">{o.name}</div>
+                    {o.description ? (
+                      <div className="cv-lobby-card-desc">{o.description}</div>
+                    ) : (
+                      <div className="cv-lobby-card-desc cv-lobby-card-desc-muted">
+                        {o.id}
+                      </div>
+                    )}
+                    <div className="cv-lobby-card-stats">
+                      {o.statsLoading ? (
+                        <span className="cv-lobby-card-stat-muted">loading…</span>
+                      ) : o.stats ? (
+                        <>
+                          <div className="cv-lobby-card-stat">
+                            <span className="cv-lobby-card-stat-n">{o.stats.artifactCount}</span>
+                            <span className="cv-lobby-card-stat-l">
+                              {o.stats.artifactCount === 1 ? "Artifact" : "Artifacts"}
+                            </span>
+                          </div>
+                          <div className="cv-lobby-card-stat">
+                            <span className="cv-lobby-card-stat-n">{o.stats.departmentCount}</span>
+                            <span className="cv-lobby-card-stat-l">
+                              {o.stats.departmentCount === 1 ? "Dept" : "Depts"}
+                            </span>
+                          </div>
+                          <div className="cv-lobby-card-stat">
+                            <span className="cv-lobby-card-stat-n">{o.stats.edgeCount}</span>
+                            <span className="cv-lobby-card-stat-l">Edges</span>
+                          </div>
+                        </>
+                      ) : (
+                        <span className="cv-lobby-card-stat-muted">stats unavailable</span>
+                      )}
+                    </div>
+                  </Link>
+                ))}
+                {!showCreate && (
+                  <button
+                    className="cv-lobby-add"
+                    onClick={() => setShowCreate(true)}
+                    type="button"
+                  >
+                    <span className="cv-lobby-add-glyph">
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                        <path
+                          d="M6 2V10M2 6H10"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </span>
+                    <span className="cv-lobby-add-title">New workspace</span>
+                    <span className="cv-lobby-add-sub">
+                      Workspaces hold your artifacts, agents, and grants.
+                    </span>
                   </button>
                 )}
               </div>
-
-              {workspaces.length === 0 && !showCreate ? (
-                <button
-                  className="cv-lobby-empty-card"
-                  onClick={() => setShowCreate(true)}
-                  type="button"
-                >
-                  <div className="cv-lobby-empty-glyph">
-                    <svg width="20" height="20" viewBox="0 0 12 12" fill="none">
-                      <path
-                        d="M6 2V10M2 6H10"
-                        stroke="currentColor"
-                        strokeWidth="1.4"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </div>
-                  <div>
-                    <div className="cv-lobby-empty-title">Create your first workspace</div>
-                    <div className="cv-lobby-empty-sub">
-                      Workspaces hold your artifacts, agents, and grants. Or skip ahead and try
-                      the demo below.
-                    </div>
-                  </div>
-                </button>
-              ) : (
-                <div className="cv-lobby-grid">
-                  {workspaces.map((o) => (
-                    <Link
-                      key={o.id}
-                      href={`/orgs/${o.id}/workspace`}
-                      className="cv-lobby-card"
-                    >
-                      <div className="cv-lobby-card-row">
-                        <span className="cv-lobby-card-glyph">{glyph(o.name)}</span>
-                        <span className="cv-org-card-badge">Owner</span>
-                      </div>
-                      <div className="cv-lobby-card-name">{o.name}</div>
-                      {o.description ? (
-                        <div className="cv-lobby-card-desc">{o.description}</div>
-                      ) : (
-                        <div className="cv-lobby-card-desc cv-lobby-card-desc-muted">
-                          {o.id}
-                        </div>
-                      )}
-                      <div className="cv-lobby-card-stats">
-                        {o.statsLoading ? (
-                          <span className="cv-lobby-card-stat">…</span>
-                        ) : o.stats ? (
-                          <>
-                            <span className="cv-lobby-card-stat">
-                              <strong>{o.stats.artifactCount}</strong>{" "}
-                              {o.stats.artifactCount === 1 ? "artifact" : "artifacts"}
-                            </span>
-                            <span className="cv-lobby-card-stat-sep">·</span>
-                            <span className="cv-lobby-card-stat">
-                              <strong>{o.stats.departmentCount}</strong>{" "}
-                              {o.stats.departmentCount === 1 ? "dept" : "depts"}
-                            </span>
-                            <span className="cv-lobby-card-stat-sep">·</span>
-                            <span className="cv-lobby-card-stat">
-                              <strong>{o.stats.edgeCount}</strong> edges
-                            </span>
-                          </>
-                        ) : (
-                          <span className="cv-lobby-card-stat cv-lobby-card-stat-muted">
-                            Stats unavailable
-                          </span>
-                        )}
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              )}
 
               {showCreate && (
                 <form onSubmit={onCreate} className="cv-lobby-create-form">
@@ -265,13 +311,13 @@ export default function LobbyPage() {
                       placeholder="What does this workspace contain?"
                     />
                   </div>
-                  <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                  <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
                     <button
                       type="submit"
                       disabled={creating}
-                      className="cv-btn cv-btn-primary"
+                      className="cv-btn-ink cv-btn-ink-sm"
                     >
-                      {creating ? "Creating…" : "Create"}
+                      {creating ? "Creating…" : "Create workspace"}
                     </button>
                     <button
                       type="button"
@@ -292,37 +338,38 @@ export default function LobbyPage() {
 
             {demo && (
               <section className="cv-lobby-section">
-                <h2 className="cv-lobby-section-title">Try Context Vault</h2>
-                <Link href={`/orgs/${demo.id}/workspace`} className="cv-lobby-demo-card">
-                  <div className="cv-lobby-demo-badge">Demo · read-only</div>
-                  <div className="cv-lobby-demo-title">{demo.name}</div>
-                  <div className="cv-lobby-demo-sub">
-                    {demo.description ||
-                      "Explore a fully-stocked workspace with realistic departments, agent activity, and a typed graph at scale."}
-                  </div>
-                  <div className="cv-lobby-demo-stats">
-                    {demo.statsLoading ? (
-                      <span>Loading sample data…</span>
-                    ) : demo.stats ? (
-                      <>
-                        <span>
-                          <strong>{demo.stats.artifactCount}</strong> artifacts
-                        </span>
-                        <span className="cv-lobby-card-stat-sep">·</span>
-                        <span>
-                          <strong>{demo.stats.departmentCount}</strong> departments
-                        </span>
-                        <span className="cv-lobby-card-stat-sep">·</span>
-                        <span>
-                          <strong>{demo.stats.edgeCount}</strong> typed edges
-                        </span>
-                      </>
-                    ) : (
-                      <span>A fully-stocked sample workspace.</span>
+                <div className="cv-lobby-section-head">
+                  <h2 className="cv-lobby-section-title">Try Context Vault</h2>
+                  <span className="cv-lobby-section-meta">Demo · read-only</span>
+                </div>
+                <Link href={`/orgs/${demo.id}/workspace`} className="cv-lobby-demo">
+                  <span className="cv-lobby-demo-glyph">{glyph(demo.name)}</span>
+                  <div className="cv-lobby-demo-text">
+                    <span className="cv-lobby-demo-eyebrow">Sample workspace · at scale</span>
+                    <span className="cv-lobby-demo-title">{demo.name}</span>
+                    <span className="cv-lobby-demo-sub">
+                      {demo.description ||
+                        "A fully-stocked workspace with realistic departments, agent activity, and a typed graph."}
+                    </span>
+                    {demo.stats && (
+                      <div className="cv-lobby-demo-stats" style={{ marginTop: 10 }}>
+                        <div className="cv-lobby-card-stat">
+                          <span className="cv-lobby-card-stat-n">{demo.stats.artifactCount}</span>
+                          <span className="cv-lobby-card-stat-l">Artifacts</span>
+                        </div>
+                        <div className="cv-lobby-card-stat">
+                          <span className="cv-lobby-card-stat-n">{demo.stats.departmentCount}</span>
+                          <span className="cv-lobby-card-stat-l">Depts</span>
+                        </div>
+                        <div className="cv-lobby-card-stat">
+                          <span className="cv-lobby-card-stat-n">{demo.stats.edgeCount}</span>
+                          <span className="cv-lobby-card-stat-l">Typed edges</span>
+                        </div>
+                      </div>
                     )}
                   </div>
-                  <div className="cv-lobby-demo-cta">
-                    Open demo
+                  <span className="cv-lobby-demo-cta">
+                    Open
                     <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                       <path
                         d="M3 7H11M11 7L7 3M11 7L7 11"
@@ -332,13 +379,88 @@ export default function LobbyPage() {
                         strokeLinejoin="round"
                       />
                     </svg>
-                  </div>
+                  </span>
                 </Link>
               </section>
             )}
           </>
         )}
       </main>
+
+      <footer className="cv-lobby-foot">
+        <span>contextvault.metisos.co · Apache-2.0 · Built on the ContextSync open spec</span>
+        <span className="cv-mark-metis">
+          <span className="m">M</span> Powered by MetisOS
+        </span>
+      </footer>
+    </div>
+  );
+}
+
+// Right-column terminal panel showing the user a glimpse of what's in
+// their vault. Static "cv ls" output sourced from the loaded workspace
+// list — no live SSE for v1 (kept simple per the plan).
+function LobbyTerminal({
+  email,
+  workspaces,
+  demo,
+}: {
+  email?: string | null;
+  workspaces: OrgWithStats[];
+  demo: OrgWithStats | null;
+}) {
+  const handle = email ? email.split("@")[0] : "you";
+  const allWorkspaces = [...workspaces, ...(demo ? [demo] : [])];
+  return (
+    <div className="cv-terminal-panel">
+      <div className="cv-terminal-panel-bar">
+        <div className="cv-terminal-panel-dots">
+          <i />
+          <i />
+          <i />
+        </div>
+        <span className="cv-terminal-panel-title">{handle}@contextvault — bash</span>
+      </div>
+      <div className="cv-terminal-panel-body">
+        <span className="pr">$ </span>
+        <span className="kw">cv</span>{" "}
+        <span className="st">login</span>
+        <br />
+        <span className="out">✓ authenticated as {email || "you"}</span>
+        <br />
+        <span className="cm"># your workspaces</span>
+        <br />
+        <span className="pr">$ </span>
+        <span className="kw">cv</span>{" "}
+        <span className="st">ls --workspaces</span>
+        <br />
+        {allWorkspaces.length === 0 ? (
+          <>
+            <span className="out">  (none yet — create one to get started)</span>
+            <br />
+          </>
+        ) : (
+          allWorkspaces.map((w) => (
+            <span key={w.id}>
+              <span className="out">  {w.id.padEnd(28)} </span>
+              <span className="ok">
+                {w.stats ? `${w.stats.artifactCount} artifacts` : ""}
+              </span>
+              {w.isDemo && <span className="cm"> (demo)</span>}
+              <br />
+            </span>
+          ))
+        )}
+        <br />
+        <span className="cm"># pick one above to enter</span>
+        <br />
+        <span className="pr">$ </span>
+        <span className="blink" />
+      </div>
+      <div className="cv-terminal-panel-meta">
+        <span>contextvault-cli · v0.1.0</span>
+        <span>READY</span>
+      </div>
     </div>
   );
 }

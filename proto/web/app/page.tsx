@@ -1,75 +1,144 @@
-import Link from "next/link";
 import { Logo } from "@/components/Logo";
 import { LandingNav, LandingDemoCTA } from "@/components/LandingNav";
 
 export default function LandingPage() {
   return (
     <div className="cv-landing">
-      <header
-        style={{
-          padding: "20px 28px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          borderBottom: "1px solid var(--border)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <Logo />
-          <div className="cv-wordmark">Context Vault</div>
-        </div>
-        <LandingNav />
-      </header>
+      <main className="cv-landing-frame">
+        <header className="cv-landing-nav">
+          <div className="cv-landing-nav-brand">
+            <Logo size={30} />
+            <div className="cv-landing-nav-wm">Context Vault</div>
+          </div>
+          <nav className="cv-landing-nav-links">
+            <a href="#features">Product</a>
+            <a href="https://github.com/metisos/contextvault" target="_blank" rel="noopener noreferrer">
+              Docs
+            </a>
+            <a href="https://github.com/metisos/contextsync-protocol" target="_blank" rel="noopener noreferrer">
+              Spec
+            </a>
+            <a href="https://github.com/metisos/contextvault/blob/main/docs/SELFHOST.md" target="_blank" rel="noopener noreferrer">
+              Self-host
+            </a>
+          </nav>
+          <LandingNav />
+        </header>
 
-      <section className="cv-landing-hero">
-        <div className="cv-landing-eyebrow">Context Vault — open source · self-hostable</div>
-        <h1 className="cv-landing-h1">The context platform for the agent-native enterprise.</h1>
-        <p className="cv-landing-sub">
-          Every artifact content-addressed. Every link typed. Every change provenance-tracked.
-          Humans see a filesystem; agents see a typed graph over the same blobs.
-        </p>
-        <div className="cv-landing-ctas">
-          <Link href="/sign-up" className="cv-btn cv-btn-primary" style={{ padding: "10px 18px", fontSize: 14 }}>
-            Start free
-          </Link>
-          <LandingDemoCTA className="cv-btn" style={{ padding: "10px 18px", fontSize: 14 }} />
-          <a
-            href="https://github.com/metisos/contextsync-protocol"
-            className="cv-btn cv-btn-ghost"
-            style={{ padding: "10px 18px", fontSize: 14 }}
-          >
-            View on GitHub ↗
-          </a>
-        </div>
-      </section>
+        <section className="cv-landing-hero">
+          <div>
+            <div className="cv-landing-eyebrow">
+              <span className="dot" /> Context Vault &nbsp;·&nbsp; v0.1.0 &nbsp;·&nbsp; Apache-2.0
+            </div>
+            <h1 className="cv-landing-h1">
+              The context layer
+              <br />
+              for the <em>agent-native</em> enterprise.
+            </h1>
+            <p className="cv-landing-lede">
+              Every artifact content-addressed. Every link typed. Every change
+              provenance-tracked. Humans see a filesystem; agents see a typed graph over the
+              same blobs.
+            </p>
+            <div className="cv-landing-actions">
+              <LandingDemoCTA className="cv-landing-btn-primary" />
+              <a
+                href="https://github.com/metisos/contextvault"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="cv-landing-btn-secondary"
+              >
+                View on GitHub ↗
+              </a>
+              <a
+                href="https://www.npmjs.com/package/contextvault-cli"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="cv-landing-btn-ghost"
+              >
+                Install the CLI
+              </a>
+            </div>
 
-      <section className="cv-landing-feature-grid">
-        <div className="cv-landing-feature">
-          <h3 className="cv-landing-feature-title">Filesystem + graph, one substrate</h3>
-          <p className="cv-landing-feature-body">
-            Save files like normal. Agents traverse a typed graph (cites, derives, supersedes,
-            informed-by) over the same content-addressed blobs. No second source of truth.
-          </p>
-        </div>
-        <div className="cv-landing-feature">
-          <h3 className="cv-landing-feature-title">Provenance by construction</h3>
-          <p className="cv-landing-feature-body">
-            Every read and every write is an append-only row. Every artifact is versioned. When an
-            auditor asks &ldquo;why did this happen?&rdquo;, the graph already knows.
-          </p>
-        </div>
-        <div className="cv-landing-feature">
-          <h3 className="cv-landing-feature-title">Operators — first-class agents</h3>
-          <p className="cv-landing-feature-body">
-            Compliance scanners, drafters, and bots run as registered actors with their own
-            permissions and identity. Their writes carry their author_id, never the user&rsquo;s.
-          </p>
-        </div>
-      </section>
+            <div className="cv-landing-stats">
+              <div className="cv-landing-stat">
+                <div className="n">100%</div>
+                <div className="l">
+                  Provenance
+                  <br />
+                  by construction
+                </div>
+              </div>
+              <div className="cv-landing-stat">
+                <div className="n">6</div>
+                <div className="l">
+                  Primitives
+                  <br />
+                  one substrate
+                </div>
+              </div>
+              <div className="cv-landing-stat">
+                <div className="n">0</div>
+                <div className="l">
+                  Vendor lock-in
+                  <br />
+                  Apache 2.0 · self-host
+                </div>
+              </div>
+            </div>
+          </div>
 
-      <footer className="cv-landing-foot">
-        contextvault.metisos.co · Apache-2.0 · Built on the ContextSync open spec
-      </footer>
+          <div className="cv-landing-term" aria-hidden="true">
+            <div className="cv-landing-term-bar">
+              <div className="cv-landing-term-dots">
+                <i />
+                <i />
+                <i />
+              </div>
+              <div className="cv-landing-term-title">~/contextvault — cv</div>
+              <div className="cv-landing-term-title" style={{ color: "#b68c5a" }}>
+                connected
+              </div>
+            </div>
+            <div className="cv-landing-term-body">
+              <span className="cm"># sign in once — opens your browser, picks a workspace</span>
+              {"\n"}
+              <span className="pr">$</span> <span className="kw">cv</span> login{"\n"}
+              <span className="ok">✓</span> <span className="out">Authorized — workspace ws-demo-acme</span>
+              {"\n\n"}
+              <span className="cm"># browse the catalog — what every agent reads first</span>
+              {"\n"}
+              <span className="pr">$</span> <span className="kw">cv</span> ls <span className="st">engineering/architecture</span>
+              {"\n"}
+              <span className="out">  8 design-docs · 3 ADRs · 5 specs · 71 typed edges</span>
+              {"\n\n"}
+              <span className="cm"># mint a scoped token for an agent</span>
+              {"\n"}
+              <span className="pr">$</span> <span className="kw">cv</span> agent register <span className="st">weekly-digest</span> --grants <span className="st">{"'r:**'"}</span>
+              {"\n"}
+              <span className="ok">✓</span> <span className="out">Token saved · prefix cv_abc12345…</span>
+              {"\n\n"}
+              <span className="cm"># push the artifact it produced — provenance attributed automatically</span>
+              {"\n"}
+              <span className="pr">$</span> <span className="kw">cv</span> push <span className="st">/tmp/digest.md</span> <span className="st">product/summaries/</span>
+              {"\n"}
+              <span className="ok">✓</span> <span className="out">ctx://ws-demo-acme/product/summaries/digest.md  v1</span>
+              <span className="blink" />
+            </div>
+            <div className="cv-landing-term-meta">
+              <span>contextvault.metisos.co · 4 actors in workspace</span>
+              <span style={{ color: "#b68c5a" }}>● live</span>
+            </div>
+          </div>
+        </section>
+
+        <footer className="cv-landing-footer">
+          <span>contextvault.metisos.co · Apache-2.0 · Built on the ContextSync open spec</span>
+          <span className="pwr">
+            <span className="m">M</span> Powered by MetisOS
+          </span>
+        </footer>
+      </main>
     </div>
   );
 }
