@@ -1,12 +1,21 @@
 // Shared types between browser and server-side route handlers.
 // Mirrors the daemon's response shapes.
 
+/** Personal = a user's solo "me" workspace (auto-bootstrapped on first sign-in,
+ * single-member, no invites surfaced).  Organization = the shared/team
+ * workspace (the existing pattern, supports invites + multi-owner).  Demo =
+ * the public read-only "Helios Robotics" sample. The same schema underneath;
+ * the distinction is UX and auto-bootstrap behavior. */
+export type WorkspaceType = "personal" | "organization" | "demo";
+
 export interface Org {
   id: string;
   userId: string;
   name: string;
   description?: string;
   isDemo?: boolean;
+  /** Default "organization" for legacy workspaces; one "personal" per user. */
+  workspace_type?: WorkspaceType;
   createdAt?: string;
   updatedAt?: string;
   // Company context — admin-edited prose injected into the agent's system prompt.
@@ -59,6 +68,10 @@ export interface ApiKeyGrant {
   pattern: string;
 }
 
+/** Where this key was minted. Lets the admin UI group connections by app and
+ * lets us reason about cross-app integrations (e.g. "revoke all MetisOS"). */
+export type ApiKeySource = "dashboard" | "cli" | "metisos" | "self-host";
+
 export interface ApiKey {
   id: string;
   /** actor_id that this key authenticates as. For agents/operators this is
@@ -76,6 +89,9 @@ export interface ApiKey {
   last_used_at?: string;
   expires_at?: string;
   revoked: boolean;
+  /** Origin app that minted the key. Defaults to "dashboard" for keys
+   * created before this field existed (see backfill script). */
+  source: ApiKeySource;
 }
 
 export interface Artifact {

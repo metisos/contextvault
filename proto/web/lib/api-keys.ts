@@ -7,7 +7,7 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { adminDb } from "./firebase-admin";
-import type { ApiKey, ApiKeyGrant } from "./types";
+import type { ApiKey, ApiKeyGrant, ApiKeySource } from "./types";
 
 const TOKEN_PREFIX = "cv_";
 const HASH_ALGO = "sha256";
@@ -39,6 +39,8 @@ interface CreateArgs {
   memberType: "human" | "agent" | "operator";
   grants: ApiKeyGrant[];
   createdBy: string;
+  /** Origin app — lets the admin UI group keys by where they came from. */
+  source: ApiKeySource;
   expiresAt?: string;
 }
 
@@ -58,6 +60,7 @@ export async function createApiKey(args: CreateArgs): Promise<NewKeyResult> {
     created_by: args.createdBy,
     created_at: now,
     revoked: false,
+    source: args.source,
     ...(args.expiresAt ? { expires_at: args.expiresAt } : {}),
   };
 
@@ -120,5 +123,8 @@ function stripHash(data: FirebaseFirestore.DocumentData): ApiKey {
         ? data.expires_at
         : data.expires_at?.toDate?.()?.toISOString() ?? undefined,
     revoked: !!data.revoked,
+    // Pre-existing keys (created before the source field) read back as
+    // "dashboard" since that was the only minting path at the time.
+    source: (data.source as ApiKeySource) ?? "dashboard",
   };
 }

@@ -101,6 +101,7 @@ export async function agentRegisterCommand(
           actor_id: id,
           member_type: memberType,
           grants,
+          source: "cli",
         },
         orgId: false,
       },

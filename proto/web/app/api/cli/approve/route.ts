@@ -72,6 +72,7 @@ export async function POST(req: NextRequest) {
       { op: "write", pattern: `ctx://${orgId}/**` },
     ],
     createdBy: me.uid,
+    source: "cli",
   });
 
   await markApproved(device.device_code, {

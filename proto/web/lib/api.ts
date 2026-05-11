@@ -478,6 +478,10 @@ export const apiKeys = {
       member_type: "agent" | "operator";
       grants: ApiKeyGrant[];
       expires_at?: string;
+      /** Where this key was minted. Dashboard callers omit; defaults to
+       * "dashboard" server-side. MetisOS-side / CLI / self-host callers
+       * stamp their own. */
+      source?: "dashboard" | "cli" | "metisos" | "self-host";
     },
   ) =>
     fetchSelf<{ apiKey: ApiKey; raw_token: string }>(

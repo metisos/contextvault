@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { adminDb, verifyBearer } from "@/lib/firebase-admin";
-import type { Org } from "@/lib/types";
+import type { Org, WorkspaceType } from "@/lib/types";
 
 const DEMO_ORG_ID = process.env.RCOM_DEMO_ORG_ID || "ws-demo-acme";
 
@@ -9,6 +9,13 @@ function genWorkspaceId(): string {
   const ts = Date.now().toString(36);
   const rnd = Math.random().toString(36).slice(2, 8);
   return `ws-${ts}-${rnd}`;
+}
+
+/** Deterministic personal workspace id, so the bootstrap step is naturally
+ * idempotent — re-runs collide on the same doc and the Firestore `create()`
+ * call throws "already-exists" which we swallow. */
+function personalWorkspaceId(uid: string): string {
+  return `ws-personal-${uid.slice(0, 12)}`;
 }
 
 function shapeDoc(
@@ -23,15 +30,65 @@ function shapeDoc(
   };
   if (data.description) out.description = data.description;
   if (data.isDemo) out.isDemo = true;
+  // Legacy workspaces (created before this field existed) read as
+  // "organization" — the existing pattern — unless they're the demo.
+  out.workspace_type =
+    (data.workspace_type as WorkspaceType | undefined) ??
+    (data.isDemo ? "demo" : "organization");
   if (data.createdAt?.toDate) out.createdAt = data.createdAt.toDate().toISOString();
   if (data.updatedAt?.toDate) out.updatedAt = data.updatedAt.toDate().toISOString();
   if (myRole) out.myRole = myRole;
   return out;
 }
 
+/** Idempotent: ensures this user has a personal workspace + owner-member doc.
+ * Called from GET /api/orgs so the lobby always shows it. Cheap: one .get(),
+ * one .create() on first call, just one .get() thereafter. */
+async function ensurePersonalWorkspace(
+  uid: string,
+  email: string | undefined,
+): Promise<void> {
+  const db = adminDb();
+  const id = personalWorkspaceId(uid);
+  const ref = db.collection("workspaces").doc(id);
+  const snap = await ref.get();
+  if (snap.exists) return;
+  const now = new Date();
+  try {
+    await ref.create({
+      userId: uid,
+      name: "Personal",
+      description: "Your private context — drafts, notes, agent scratch.",
+      isDemo: false,
+      workspace_type: "personal",
+      createdAt: now,
+      updatedAt: now,
+      operatorIds: [],
+      skills: [],
+      goals: "",
+    });
+    await ref.collection("members").doc(uid).create({
+      memberId: uid,
+      member_type: "human",
+      role: "owner",
+      email: email || null,
+      added_by: uid,
+      added_at: now,
+    });
+  } catch (e) {
+    // already-exists from a concurrent bootstrap on another tab — fine.
+    if (!(e instanceof Error) || !/already exists/i.test(e.message)) throw e;
+  }
+}
+
 export async function GET(req: NextRequest) {
   const me = await verifyBearer(req);
   if (!me) return Response.json({ error: "unauthorized" }, { status: 401 });
+
+  // Every user gets a personal workspace on first /orgs hit. Idempotent —
+  // see ensurePersonalWorkspace for the race-safe path. Runs before the
+  // collection-group query so the personal workspace shows up in the result.
+  await ensurePersonalWorkspace(me.uid, me.email);
 
   const db = adminDb();
 
@@ -82,6 +139,7 @@ export async function POST(req: NextRequest) {
     name: body.name.trim(),
     description: body.description?.trim() || "",
     isDemo: false,
+    workspace_type: "organization" as WorkspaceType,
     createdAt: now,
     updatedAt: now,
     operatorIds: [],

@@ -20,6 +20,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ orgId: stri
     name: data.name ?? snap.id,
     description: data.description ?? undefined,
     isDemo,
+    workspace_type:
+      data.workspace_type ?? (isDemo ? "demo" : "organization"),
     createdAt: data.createdAt?.toDate?.()?.toISOString(),
     updatedAt: data.updatedAt?.toDate?.()?.toISOString(),
     aboutMission: data.aboutMission || undefined,

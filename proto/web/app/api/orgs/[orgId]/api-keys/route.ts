@@ -2,7 +2,9 @@ import { NextRequest } from "next/server";
 import { verifyBearer } from "@/lib/firebase-admin";
 import { lookupMember, upsertMember } from "@/lib/members";
 import { createApiKey, listApiKeys } from "@/lib/api-keys";
-import type { ApiKeyGrant } from "@/lib/types";
+import type { ApiKeyGrant, ApiKeySource } from "@/lib/types";
+
+const VALID_SOURCES: ApiKeySource[] = ["dashboard", "cli", "metisos", "self-host"];
 
 // GET /api/orgs/{orgId}/api-keys — list all API keys for this workspace.
 // Any member can see what's connected (tokens are masked); only owners can
@@ -53,12 +55,17 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ orgId: str
     member_type?: "agent" | "operator";
     grants?: ApiKeyGrant[];
     expires_at?: string;
+    source?: ApiKeySource;
   };
 
   const name = (body.name || "").trim();
   const actorId = (body.actor_id || "").trim();
   const memberType = body.member_type === "operator" ? "operator" : "agent";
   const grants = Array.isArray(body.grants) ? body.grants : [];
+  // Source is supplied by the caller (dashboard, cli, metisos, self-host).
+  // Defaults to "dashboard" — most existing callers are the in-app UI.
+  const source: ApiKeySource =
+    body.source && VALID_SOURCES.includes(body.source) ? body.source : "dashboard";
 
   if (!name) {
     return Response.json({ error: "bad_request", reason: "name required" }, { status: 400 });
@@ -108,6 +115,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ orgId: str
     memberType,
     grants,
     createdBy: me.uid,
+    source,
     expiresAt: body.expires_at,
   });
 
