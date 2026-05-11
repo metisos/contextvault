@@ -1,16 +1,71 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useChat } from "@/contexts/ChatContext";
 import { useDashboard } from "@/contexts/DashboardContext";
 import { artifacts as artifactsApi, ApiError } from "@/lib/api";
+import type { Artifact, Org } from "@/lib/types";
 import { ChatMessage } from "./ChatMessage";
 
-const SUGGESTIONS = [
-  "What artifacts cover compliance?",
-  "Summarize the engineering decisions in this workspace",
-  "Are there any postmortems linked to recent incidents?",
-];
+/** Derive 2-3 starter prompts from the workspace's actual content so the
+ * chips read as "things you might ask about THIS vault" rather than the
+ * generic demo-flavored prompts (compliance/engineering/postmortems) that
+ * meant nothing in a personal or new-org workspace. */
+function buildSuggestions(org: Org, artifacts: Artifact[]): string[] {
+  const isPersonal = org.workspace_type === "personal";
+  const spaceLabel = isPersonal ? "space" : "department";
+  const wsName = org.name;
+
+  // ── No artifacts: nudge the user toward first-use prompts ─────────────
+  if (artifacts.length === 0) {
+    return isPersonal
+      ? [
+          "Help me think about how to organize my notes",
+          "What can I do with my personal vault?",
+          "Suggest a starter set of folders for journaling",
+        ]
+      : [
+          `What can ${wsName} do for my team?`,
+          "How do I add artifacts to this workspace?",
+          "Walk me through Context Vault's primitives",
+        ];
+  }
+
+  // ── Count artifacts per top-level segment (dept / space) ──────────────
+  const deptCounts: Record<string, number> = {};
+  for (const a of artifacts) {
+    const m = a.uri.match(/^ctx:\/\/[^/]+\/([^/]+)/);
+    if (m) deptCounts[m[1]] = (deptCounts[m[1]] || 0) + 1;
+  }
+  const sortedDepts = Object.entries(deptCounts).sort((a, b) => b[1] - a[1]);
+  const topDept = sortedDepts[0]?.[0];
+
+  // ── Pick the most recent artifact for a "tell me about X" prompt ──────
+  const mostRecent = [...artifacts].sort((a, b) =>
+    (b.created_at || "").localeCompare(a.created_at || ""),
+  )[0];
+  // Strip the file extension so "Sales-Forecast.md" reads as "Sales-Forecast".
+  const recentLabel = mostRecent?.name.replace(/\.[^.]+$/, "");
+
+  const out: string[] = [];
+  if (topDept && sortedDepts.length === 1) {
+    // Single dept — ask about it directly.
+    out.push(`What's in my ${topDept} ${spaceLabel}?`);
+  } else {
+    out.push(`Summarize what's in ${wsName}`);
+  }
+  if (recentLabel) {
+    out.push(`Tell me about "${recentLabel}"`);
+  }
+  if (sortedDepts.length > 1 && topDept) {
+    out.push(`What's the biggest ${spaceLabel} here?`);
+  } else if (isPersonal) {
+    out.push("What did I capture this week?");
+  } else {
+    out.push("What's been updated recently?");
+  }
+  return out.slice(0, 3);
+}
 
 const ATTACHMENT_FOLDER = "chat-attachments";
 
@@ -76,7 +131,13 @@ async function fileToBase64(file: File): Promise<string> {
 
 export function ChatPanel() {
   const { open, messages, sending, send, clear, setOpen, lastUsage, error, loading } = useChat();
-  const { org, refresh } = useDashboard();
+  const { org, artifacts, refresh } = useDashboard();
+  // Suggestions adapt to what's actually in the workspace — see buildSuggestions
+  // above. Memoized on artifacts so we don't recompute on every keystroke.
+  const suggestions = useMemo(
+    () => buildSuggestions(org, artifacts),
+    [org, artifacts],
+  );
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -291,7 +352,7 @@ export function ChatPanel() {
               Ask about anything in this workspace. MetisOS reads every artifact you can see.
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-              {SUGGESTIONS.map((s, i) => (
+              {suggestions.map((s, i) => (
                 <button
                   key={i}
                   className="cv-chat-suggest"
