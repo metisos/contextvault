@@ -12,7 +12,12 @@
 
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { downloadDriveFile, type ConnectorType } from "./arcade";
+import {
+  downloadDriveFile,
+  exportGoogleDoc,
+  exportGoogleSheet,
+  type ConnectorType,
+} from "./arcade";
 
 const DAEMON_URL = process.env.DAEMON_URL || "http://localhost:7777";
 const MAX_FILES_PER_JOB = 500;
@@ -157,48 +162,37 @@ async function ingestOne(
   job: ImportJob,
   spec: ImportFileSpec,
 ): Promise<Partial<ImportFileResult>> {
-  // 0. Pre-flight: Arcade's GoogleDrive.DownloadFile tool can't pull
-  //    native Google Workspace files (Docs, Sheets, Slides, etc.) —
-  //    those need to be EXPORTED via Drive's /export endpoint, not
-  //    downloaded as binary. Without this guard, the runner would
-  //    save the Arcade error response itself as an artifact.
-  //    User-facing fix: convert the doc to .docx in Drive and re-import.
-  if (isGoogleWorkspaceMime(spec.mime_type)) {
-    job.skipped++;
-    return {
-      status: "skipped",
-      error:
-        `google_workspace_unsupported: '${spec.name}' is a ` +
-        `${humanGoogleType(spec.mime_type)}. ` +
-        `Convert it to .docx / .xlsx / .pdf in Drive and re-import.`,
-    };
-  }
-
-  // 1. Download via Arcade.
-  const dl = await downloadDriveFile(job.arcade_user_id, spec.source_id);
-  if (!dl.ok) {
-    if (dl.needsAuth) {
-      return { status: "failed", error: `connector_needs_reauth: ${dl.authUrl ?? ""}` };
+  // 1. Fetch the file content. The path depends on the source mime:
+  //
+  //   - Google Doc  → GoogleDocs.GetDocumentAsDocmd  (markdown)
+  //   - Google Sheet → GoogleSheets.GetSpreadsheet   (cell grid → CSV)
+  //   - Anything else → GoogleDrive.DownloadFile     (raw binary)
+  //
+  // Google Slides/Forms/Drawings still skip — Arcade has no good export
+  // path for them today. (Slides could maybe be served from the Slides
+  // toolkit later.)
+  let fetched: {
+    buffer: Buffer;
+    contentType: string;
+    /** Slug suffix appended to the URI so .gdoc imports land as .md. */
+    extOverride?: string;
+  };
+  try {
+    fetched = await fetchSourceContent(job, spec);
+  } catch (e) {
+    if (e instanceof IngestSkip) {
+      job.skipped++;
+      return { status: "skipped", error: e.message };
     }
-    return { status: "failed", error: dl.error || "download_failed" };
-  }
-
-  // Defensive: even after a 200, Arcade may return a serialized error
-  // object in the `output` slot (e.g. for unsupported Google Workspace
-  // types that slipped past the pre-flight check). Detect + fail cleanly
-  // instead of letting normalizeDriveOutput JSON-stringify the error
-  // into the daemon.
-  if (looksLikeArcadeError(dl.output)) {
+    if (e instanceof IngestFail) {
+      job.failed++;
+      return { status: "failed", error: e.message };
+    }
     job.failed++;
-    return {
-      status: "failed",
-      error: `arcade_tool_error: ${describeArcadeError(dl.output)}`,
-    };
+    return { status: "failed", error: `unexpected: ${(e as Error).message}` };
   }
 
-  // Drive returns either a string (text formats) or { content_b64, mime_type } —
-  // implementations vary. Normalize to a Buffer + a content_type label.
-  const { buffer, contentType } = normalizeDriveOutput(dl.output, spec.mime_type);
+  const { buffer, contentType, extOverride } = fetched;
 
   // 2. Build the destination URI. Daemon expects ctx://{orgId}/{dept}/{...folders}/{slug}.
   // The first segment under destinationRoot is the department; everything else
@@ -215,7 +209,13 @@ async function ingestOne(
     };
   }
   const dept = segments[0];
-  const slug = sanitizeSlug(segments[segments.length - 1]);
+  let slug = sanitizeSlug(segments[segments.length - 1]);
+  // Workspace-format exports land as .md or .csv even though the source
+  // had no extension (Google Docs don't have file extensions). Append
+  // when the existing slug doesn't already end with one.
+  if (extOverride && !slug.toLowerCase().endsWith(extOverride.toLowerCase())) {
+    slug = `${slug}${extOverride}`;
+  }
   const folders = segments.slice(1, -1).map(sanitizeSlug);
   const uri = buildCtxUri(job.org_id, dept, folders, slug);
 
@@ -299,6 +299,114 @@ function mapMime(driveMime: string): string {
  * GoogleDrive.DownloadFile tool refuses these. */
 function isGoogleWorkspaceMime(mime: string | undefined): boolean {
   return !!mime && mime.startsWith("application/vnd.google-apps.");
+}
+
+/** Internal sentinels used by ingestOne's try/catch — let the per-mime
+ * fetch helpers express "skip" vs "fail" without manually plumbing
+ * status fields back up. */
+class IngestSkip extends Error {}
+class IngestFail extends Error {}
+
+/** Dispatch the content fetch based on the source mime type. Returns a
+ * buffer + content_type + optional slug extension (so Google Docs imports
+ * land as `.md`, sheets as `.csv`). */
+async function fetchSourceContent(
+  job: ImportJob,
+  spec: ImportFileSpec,
+): Promise<{ buffer: Buffer; contentType: string; extOverride?: string }> {
+  const mime = spec.mime_type;
+
+  // ── Google Docs → markdown via GoogleDocs.GetDocumentAsDocmd ──────────
+  if (mime === "application/vnd.google-apps.document") {
+    const r = await exportGoogleDoc(job.arcade_user_id, spec.source_id);
+    if (!r.ok) {
+      if (r.needsAuth) {
+        throw new IngestFail(`connector_needs_reauth: ${r.authUrl ?? ""}`);
+      }
+      throw new IngestFail(r.error || "google_doc_export_failed");
+    }
+    if (looksLikeArcadeError(r.output)) {
+      throw new IngestFail(`arcade_tool_error: ${describeArcadeError(r.output)}`);
+    }
+    const md = typeof r.output === "string" ? r.output : String(r.output ?? "");
+    return {
+      buffer: Buffer.from(md, "utf8"),
+      contentType: "text/markdown",
+      extOverride: ".md",
+    };
+  }
+
+  // ── Google Sheets → CSV via GoogleSheets.GetSpreadsheet ───────────────
+  if (mime === "application/vnd.google-apps.spreadsheet") {
+    const r = await exportGoogleSheet(job.arcade_user_id, spec.source_id);
+    if (!r.ok) {
+      if (r.needsAuth) {
+        throw new IngestFail(`connector_needs_reauth: ${r.authUrl ?? ""}`);
+      }
+      throw new IngestFail(r.error || "google_sheet_export_failed");
+    }
+    if (looksLikeArcadeError(r.output)) {
+      throw new IngestFail(`arcade_tool_error: ${describeArcadeError(r.output)}`);
+    }
+    return {
+      buffer: Buffer.from(spreadsheetToCsv(r.output), "utf8"),
+      contentType: "text/csv",
+      extOverride: ".csv",
+    };
+  }
+
+  // ── Slides / Forms / Drawings — still no good export path ────────────
+  if (isGoogleWorkspaceMime(mime)) {
+    throw new IngestSkip(
+      `google_workspace_unsupported: '${spec.name}' is a ` +
+        `${humanGoogleType(mime!)}. ` +
+        `Convert it to .docx / .xlsx / .pdf in Drive and re-import.`,
+    );
+  }
+
+  // ── Everything else — regular Drive download (DOCX, PDF, MD, …) ──────
+  const dl = await downloadDriveFile(job.arcade_user_id, spec.source_id);
+  if (!dl.ok) {
+    if (dl.needsAuth) {
+      throw new IngestFail(`connector_needs_reauth: ${dl.authUrl ?? ""}`);
+    }
+    throw new IngestFail(dl.error || "download_failed");
+  }
+  if (looksLikeArcadeError(dl.output)) {
+    throw new IngestFail(`arcade_tool_error: ${describeArcadeError(dl.output)}`);
+  }
+  const { buffer, contentType } = normalizeDriveOutput(dl.output, spec.mime_type);
+  return { buffer, contentType };
+}
+
+/** Best-effort sheet-to-CSV serialization. Arcade returns the Google
+ * Sheets API shape: { sheets: [{ data: [{ rowData: [{ values: [...] }]}]}] }.
+ * Each cell has formattedValue / userEnteredValue. Keep it simple — first
+ * sheet, quote whatever values come through. */
+function spreadsheetToCsv(output: unknown): string {
+  type Cell = { formattedValue?: string; userEnteredValue?: { stringValue?: string; numberValue?: number; boolValue?: boolean } };
+  type Row = { values?: Cell[] };
+  const o = output as {
+    sheets?: { data?: { rowData?: Row[] }[] }[];
+  };
+  const rows = o?.sheets?.[0]?.data?.[0]?.rowData ?? [];
+  const lines: string[] = [];
+  for (const row of rows) {
+    const cells = (row.values ?? []).map((c) => {
+      const v =
+        c?.formattedValue ??
+        c?.userEnteredValue?.stringValue ??
+        (c?.userEnteredValue?.numberValue !== undefined
+          ? String(c.userEnteredValue.numberValue)
+          : "") ??
+        "";
+      // RFC 4180-ish: quote when there's a comma/quote/newline; double quotes inside.
+      if (/[",\n]/.test(v)) return `"${v.replace(/"/g, '""')}"`;
+      return v;
+    });
+    lines.push(cells.join(","));
+  }
+  return lines.join("\n");
 }
 
 function humanGoogleType(mime: string): string {

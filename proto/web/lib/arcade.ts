@@ -222,6 +222,41 @@ export async function downloadDriveFile(
   );
 }
 
+/** Export a Google Doc as DocMD (markdown). Arcade's DownloadFile refuses
+ * Google-native files; this tool fetches the doc body through Google's
+ * Docs API and serializes it. Output: a markdown string. */
+export async function exportGoogleDoc(
+  arcadeUserId: string,
+  documentId: string,
+): Promise<ArcadeToolResult<string>> {
+  return execTool<string>(
+    "GoogleDocs.GetDocumentAsDocmd",
+    { document_id: documentId },
+    arcadeUserId,
+  );
+}
+
+/** Export a Google Sheet (first sheet, up to ~10k cells) as JSON. Returns
+ * the cell-grid object from Google's Sheets API. We render to CSV
+ * downstream so the daemon stores it as text/csv. */
+export async function exportGoogleSheet(
+  arcadeUserId: string,
+  spreadsheetId: string,
+): Promise<ArcadeToolResult<unknown>> {
+  return execTool(
+    "GoogleSheets.GetSpreadsheet",
+    {
+      spreadsheet_id: spreadsheetId,
+      // Pull a reasonably-sized window. For most knowledge-work sheets
+      // this captures everything; for huge data sheets the user
+      // probably wants to keep them in Sheets anyway.
+      max_rows: 5000,
+      max_cols: 100,
+    },
+    arcadeUserId,
+  );
+}
+
 // Arcade's OAuth grants `drive.file` scope — narrow per-file access. The app
 // can only see files the user explicitly grants through Google's Picker UI.
 // This returns the Picker URL the user opens to grant access; once they close
