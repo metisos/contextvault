@@ -85,13 +85,13 @@ def deploy():
         run(["npm", "ci"], 180, "daemon npm ci", cwd=f"{REPO_DIR}/proto")
         run(["npm", "run", "build"], 120, "daemon build", cwd=f"{REPO_DIR}/proto")
         log("  systemctl restart contextvault-daemon")
-        subprocess.run(["systemctl", "restart", "contextvault-daemon"], timeout=30)
+        subprocess.run(["systemctl", "restart", "contextvault-daemon"], timeout=120)
 
         # 3. Web: install + build. STOP the web first — Next's .next/ tree
         #    is partially-written mid-build and trips 500s on running servers.
         run(["npm", "ci"], 240, "web npm ci", cwd=f"{REPO_DIR}/proto/web")
         log("  systemctl stop contextvault-web")
-        subprocess.run(["systemctl", "stop", "contextvault-web"], timeout=30)
+        subprocess.run(["systemctl", "stop", "contextvault-web"], timeout=120)
         run(["npm", "run", "build"], 600, "web build", cwd=f"{REPO_DIR}/proto/web")
         # Next's standalone build doesn't auto-copy public/ or .next/static/
         # into the bundle — without these, /skills/* and Next's static
@@ -105,7 +105,7 @@ def deploy():
             10, "copy .next/static/", cwd=f"{REPO_DIR}/proto/web",
         )
         log("  systemctl start contextvault-web")
-        subprocess.run(["systemctl", "start", "contextvault-web"], timeout=30)
+        subprocess.run(["systemctl", "start", "contextvault-web"], timeout=120)
 
         # 4. CLI: rebuild dist (so the in-repo skill URL serves a fresh copy).
         #    No service to restart — `cv` is run on-demand by users.

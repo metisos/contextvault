@@ -75,9 +75,15 @@ const shutdown = () => {
   console.log("[rcom] shutting down");
   if (stopPeer) stopPeer();
   if (mount) mount.flushAll();
+
+  // SSE subscribers hold long-lived connections that keep server.close()
+  // hanging forever (and make systemd SIGKILL us after 90s, breaking
+  // deploys). Disconnect everyone immediately, then close.
+  server.closeAllConnections();
+
   const done = () => {
     server.close(() => {
-      db.close();
+      try { db.close(); } catch { /* ignore */ }
       process.exit(0);
     });
   };
@@ -86,11 +92,15 @@ const shutdown = () => {
       if (err) console.error("[fuse] unmount:", err.message ?? err);
       done();
     });
-    // belt-and-suspenders: force exit after 2s if unmount hangs
-    setTimeout(() => process.exit(0), 2000).unref();
   } else {
     done();
   }
+  // Belt-and-suspenders: forcibly exit after 3s no matter what, so a
+  // stuck handler can't keep systemd waiting and aborting the deploy.
+  setTimeout(() => {
+    console.log("[rcom] force-exit after grace period");
+    process.exit(0);
+  }, 3000).unref();
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

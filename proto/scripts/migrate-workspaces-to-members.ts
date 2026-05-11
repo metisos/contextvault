@@ -71,12 +71,28 @@ const db = getFirestore();
       continue;
     }
 
+    // Pull the owner's email + displayName from Firebase Auth — the workspace
+    // doc doesn't store them, and without this the Team Members view falls
+    // back to displaying the raw uid. `getUser` may throw if the uid is a
+    // placeholder (e.g. seeded demo curator) — surface and continue.
+    let email: string | null = data.ownerEmail || null;
+    let displayName: string | null = data.ownerName || null;
+    try {
+      const u = await admin.auth().getUser(ownerUid);
+      email = u.email ?? email;
+      displayName = u.displayName ?? displayName;
+    } catch (e) {
+      console.warn(
+        `  [auth] no Firebase user for uid=${ownerUid} — using nulls (${(e as Error).message})`,
+      );
+    }
+
     const memberDoc = {
       memberId: ownerUid,
       member_type: "human" as const,
       role: "owner" as const,
-      email: data.ownerEmail || null,
-      display_name: data.ownerName || null,
+      email,
+      display_name: displayName,
       added_by: ownerUid, // self-add on workspace creation
       added_at: data.createdAt ?? admin.firestore.FieldValue.serverTimestamp(),
     };
