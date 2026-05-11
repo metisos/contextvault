@@ -9,11 +9,21 @@ const DAEMON_URL = process.env.DAEMON_URL || "http://localhost:7777";
 // when the token is bad and to keep the daemon's port truly internal.
 async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params;
-  const me = await verifyBearer(req);
-  if (!me) return new Response(JSON.stringify({ error: "unauthorized" }), {
-    status: 401,
-    headers: { "Content-Type": "application/json" },
-  });
+  // Two auth shapes are accepted here, distinguished by the token prefix:
+  //   1. Bearer <firebase-id-token>  → dashboard / cross-app callers; verify
+  //      against Firebase Admin before forwarding so a bad token fails fast.
+  //   2. Bearer cv_<random>          → agent / operator tokens minted by the
+  //      daemon itself; pass straight through (daemon hashes + verifies them).
+  // Both end up with the daemon as the final authority.
+  const authHeader = req.headers.get("authorization") || "";
+  const isCvToken = /^Bearer\s+cv_/i.test(authHeader);
+  if (!isCvToken) {
+    const me = await verifyBearer(req);
+    if (!me) return new Response(JSON.stringify({ error: "unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
 
   const url = new URL(req.url);
   const upstream = new URL(`${DAEMON_URL}/${path.join("/")}`);
