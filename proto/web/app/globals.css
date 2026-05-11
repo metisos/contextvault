@@ -309,13 +309,17 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
   font-family: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
   font-weight: 400;
 }
-/* Full-bleed page — was a centered card in the design preview because the
- * mockup stacked multiple variants. In production we span the viewport so
- * the editorial layout breathes. */
+/* Flex column so the footer is pinned to the bottom of the viewport on
+ * tall screens (previous version let the footer float right under the
+ * hero, leaving a tall blank band beneath it). */
 .cv-landing-frame {
   width: 100%;
+  min-height: 100vh;
   background: #f6f3ec;
+  display: flex;
+  flex-direction: column;
 }
+.cv-landing-hero { flex: 1; }
 /* Nav + footer: full-bleed, edge-flush content with side padding. Logo lands
  * in the left corner, Lobby/CTA in the right corner. */
 .cv-landing-nav {

@@ -36,9 +36,10 @@ export default function LandingPage() {
               for the <em>agent-native</em> enterprise.
             </h1>
             <p className="cv-landing-lede">
-              Every artifact content-addressed. Every link typed. Every change
-              provenance-tracked. Humans see a filesystem; agents see a typed graph over the
-              same blobs.
+              One source of truth for the documents your team writes and the
+              context your agents read. Every change is versioned and
+              attributed; every link is typed. Humans see a familiar filesystem;
+              agents query the same files as a typed graph.
             </p>
             <div className="cv-landing-actions">
               <LandingDemoCTA className="cv-landing-btn-primary" />
