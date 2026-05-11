@@ -12,13 +12,13 @@ export default function LandingPage() {
           </div>
           <nav className="cv-landing-nav-links">
             <a href="#features">Product</a>
-            <a href="https://github.com/metisos/contextvault" target="_blank" rel="noopener noreferrer">
-              Docs
-            </a>
             <a href="https://github.com/metisos/contextsync-protocol" target="_blank" rel="noopener noreferrer">
               Spec
             </a>
-            <a href="https://github.com/metisos/contextvault/blob/main/docs/SELFHOST.md" target="_blank" rel="noopener noreferrer">
+            <a href="https://www.npmjs.com/package/contextvault-cli" target="_blank" rel="noopener noreferrer">
+              CLI
+            </a>
+            <a href="https://www.npmjs.com/package/contextvault-daemon" target="_blank" rel="noopener noreferrer">
               Self-host
             </a>
           </nav>
@@ -43,12 +43,12 @@ export default function LandingPage() {
             <div className="cv-landing-actions">
               <LandingDemoCTA className="cv-landing-btn-primary" />
               <a
-                href="https://github.com/metisos/contextvault"
+                href="https://github.com/metisos/contextsync-protocol"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="cv-landing-btn-secondary"
               >
-                View on GitHub ↗
+                Read the open spec ↗
               </a>
               <a
                 href="https://www.npmjs.com/package/contextvault-cli"
