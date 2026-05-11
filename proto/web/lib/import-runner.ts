@@ -157,6 +157,23 @@ async function ingestOne(
   job: ImportJob,
   spec: ImportFileSpec,
 ): Promise<Partial<ImportFileResult>> {
+  // 0. Pre-flight: Arcade's GoogleDrive.DownloadFile tool can't pull
+  //    native Google Workspace files (Docs, Sheets, Slides, etc.) —
+  //    those need to be EXPORTED via Drive's /export endpoint, not
+  //    downloaded as binary. Without this guard, the runner would
+  //    save the Arcade error response itself as an artifact.
+  //    User-facing fix: convert the doc to .docx in Drive and re-import.
+  if (isGoogleWorkspaceMime(spec.mime_type)) {
+    job.skipped++;
+    return {
+      status: "skipped",
+      error:
+        `google_workspace_unsupported: '${spec.name}' is a ` +
+        `${humanGoogleType(spec.mime_type)}. ` +
+        `Convert it to .docx / .xlsx / .pdf in Drive and re-import.`,
+    };
+  }
+
   // 1. Download via Arcade.
   const dl = await downloadDriveFile(job.arcade_user_id, spec.source_id);
   if (!dl.ok) {
@@ -164,6 +181,19 @@ async function ingestOne(
       return { status: "failed", error: `connector_needs_reauth: ${dl.authUrl ?? ""}` };
     }
     return { status: "failed", error: dl.error || "download_failed" };
+  }
+
+  // Defensive: even after a 200, Arcade may return a serialized error
+  // object in the `output` slot (e.g. for unsupported Google Workspace
+  // types that slipped past the pre-flight check). Detect + fail cleanly
+  // instead of letting normalizeDriveOutput JSON-stringify the error
+  // into the daemon.
+  if (looksLikeArcadeError(dl.output)) {
+    job.failed++;
+    return {
+      status: "failed",
+      error: `arcade_tool_error: ${describeArcadeError(dl.output)}`,
+    };
   }
 
   // Drive returns either a string (text formats) or { content_b64, mime_type } —
@@ -262,6 +292,49 @@ function mapMime(driveMime: string): string {
   if (driveMime === "application/vnd.google-apps.spreadsheet") return "text/csv";
   if (driveMime === "application/vnd.google-apps.presentation") return "text/plain";
   return driveMime || "application/octet-stream";
+}
+
+/** Native Google Workspace types — Drive stores no binary for them; they
+ * need an /export call, not a /files?alt=media download. Arcade's current
+ * GoogleDrive.DownloadFile tool refuses these. */
+function isGoogleWorkspaceMime(mime: string | undefined): boolean {
+  return !!mime && mime.startsWith("application/vnd.google-apps.");
+}
+
+function humanGoogleType(mime: string): string {
+  switch (mime) {
+    case "application/vnd.google-apps.document":
+      return "Google Doc";
+    case "application/vnd.google-apps.spreadsheet":
+      return "Google Sheet";
+    case "application/vnd.google-apps.presentation":
+      return "Google Slides deck";
+    case "application/vnd.google-apps.form":
+      return "Google Form";
+    case "application/vnd.google-apps.drawing":
+      return "Google Drawing";
+    case "application/vnd.google-apps.folder":
+      return "folder";
+    default:
+      return "Google Workspace file";
+  }
+}
+
+/** Arcade error responses surface as objects with an `error.message` or
+ * `error.kind` shape even when the HTTP wrapper says 200. Catches the
+ * "TOOL_RUNTIME_FATAL" responses that would otherwise be JSON-stringified
+ * straight into an artifact. */
+function looksLikeArcadeError(output: unknown): boolean {
+  if (!output || typeof output !== "object") return false;
+  const o = output as Record<string, unknown>;
+  if (!o.error || typeof o.error !== "object") return false;
+  const e = o.error as Record<string, unknown>;
+  return typeof e.message === "string" || typeof e.kind === "string";
+}
+
+function describeArcadeError(output: unknown): string {
+  const o = output as { error?: { message?: string; kind?: string } };
+  return (o.error?.message || o.error?.kind || "unknown_arcade_error").slice(0, 240);
 }
 
 function isTextish(contentType: string): boolean {
