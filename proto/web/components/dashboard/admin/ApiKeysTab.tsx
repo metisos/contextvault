@@ -119,6 +119,23 @@ export function ApiKeysTab() {
               >
                 {k.member_type}
               </span>
+              {/* Where this key was minted. Useful when a user has keys
+               * scattered across dashboard, CLI, and connected apps
+               * (MetisOS) — at a glance you can see "this came from
+               * MetisOS" vs "I made this in the CLI." */}
+              <span
+                className="cv-members-pill"
+                style={{
+                  fontSize: 9.5,
+                  letterSpacing: 0.12 + "em",
+                  textTransform: "uppercase",
+                  color: "var(--text-4)",
+                  borderColor: "var(--border)",
+                }}
+                title={`Created via ${k.source}`}
+              >
+                {k.source === "metisos" ? "MetisOS" : k.source}
+              </span>
               <div className="cv-members-actions">
                 {!k.revoked && (
                   <button
