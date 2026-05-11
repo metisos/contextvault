@@ -97,10 +97,16 @@ export default function LobbyPage() {
     };
   }, []);
 
-  const { workspaces, demo } = useMemo(() => {
+  const { personal, organizations, demo } = useMemo(() => {
     const list = orgs ?? [];
+    // workspace_type "personal" is canonical, but fall back gracefully:
+    // legacy workspaces (no workspace_type) are treated as organizations,
+    // demo workspace falls into its own bucket.
     return {
-      workspaces: list.filter((o) => !o.isDemo),
+      personal: list.find((o) => o.workspace_type === "personal") ?? null,
+      organizations: list.filter(
+        (o) => !o.isDemo && o.workspace_type !== "personal",
+      ),
       demo: list.find((o) => o.isDemo) ?? null,
     };
   }, [orgs]);
@@ -120,9 +126,18 @@ export default function LobbyPage() {
   }
 
   const firstName = firstNameFor(user?.email);
+  // Eyebrow line summarizes everything visible at a glance:
+  //   "WORKSPACES · 1 PERSONAL · 2 ORGS · 100 ARTIFACTS · DEMO READY"
+  const eyebrowParts: string[] = [];
+  if (personal) eyebrowParts.push("1 personal");
+  if (organizations.length) eyebrowParts.push(`${organizations.length} org${organizations.length === 1 ? "" : "s"}`);
+  const allOwned = [...(personal ? [personal] : []), ...organizations];
+  const totalArtifacts = allOwned.reduce((n, w) => n + (w.stats?.artifactCount ?? 0), 0);
+  if (totalArtifacts) eyebrowParts.push(`${totalArtifacts} artifacts`);
+  if (demo) eyebrowParts.push("demo ready");
   const eyebrow = orgs == null
     ? "WORKSPACES · LOADING…"
-    : `WORKSPACES · ${statLine(workspaces).toUpperCase()}${demo ? " · DEMO READY" : ""}`;
+    : `WORKSPACES · ${eyebrowParts.join(" · ").toUpperCase()}`;
 
   return (
     <div className="cv-lobby-shell">
@@ -193,7 +208,11 @@ export default function LobbyPage() {
         </div>
 
         <aside className="cv-lobby-aside">
-          <LobbyTerminal email={user?.email} workspaces={workspaces} demo={demo} />
+          <LobbyTerminal
+            email={user?.email}
+            workspaces={[...(personal ? [personal] : []), ...organizations]}
+            demo={demo}
+          />
         </aside>
 
         {error && (
@@ -204,60 +223,31 @@ export default function LobbyPage() {
 
         {orgs && (
           <>
+            {personal && (
+              <section className="cv-lobby-section">
+                <div className="cv-lobby-section-head">
+                  <h2 className="cv-lobby-section-title">Your personal vault</h2>
+                  <span className="cv-lobby-section-meta">just you</span>
+                </div>
+                <div className="cv-lobby-grid">
+                  <WorkspaceCard workspace={personal} variant="personal" />
+                </div>
+              </section>
+            )}
+
             <section className="cv-lobby-section">
               <div className="cv-lobby-section-head">
-                <h2 className="cv-lobby-section-title">Your workspaces</h2>
+                <h2 className="cv-lobby-section-title">Organizations</h2>
                 <span className="cv-lobby-section-meta">
-                  {workspaces.length} {workspaces.length === 1 ? "workspace" : "workspaces"}
+                  {organizations.length === 0
+                    ? "share with a team"
+                    : `${organizations.length} workspace${organizations.length === 1 ? "" : "s"}`}
                 </span>
               </div>
 
               <div className="cv-lobby-grid">
-                {workspaces.map((o) => (
-                  <Link
-                    key={o.id}
-                    href={`/orgs/${o.id}/workspace`}
-                    className="cv-lobby-card"
-                  >
-                    <div className="cv-lobby-card-row">
-                      <span className="cv-lobby-card-glyph">{glyph(o.name)}</span>
-                      <span className="cv-lobby-card-badge">Owner</span>
-                    </div>
-                    <div className="cv-lobby-card-name">{o.name}</div>
-                    {o.description ? (
-                      <div className="cv-lobby-card-desc">{o.description}</div>
-                    ) : (
-                      <div className="cv-lobby-card-desc cv-lobby-card-desc-muted">
-                        {o.id}
-                      </div>
-                    )}
-                    <div className="cv-lobby-card-stats">
-                      {o.statsLoading ? (
-                        <span className="cv-lobby-card-stat-muted">loading…</span>
-                      ) : o.stats ? (
-                        <>
-                          <div className="cv-lobby-card-stat">
-                            <span className="cv-lobby-card-stat-n">{o.stats.artifactCount}</span>
-                            <span className="cv-lobby-card-stat-l">
-                              {o.stats.artifactCount === 1 ? "Artifact" : "Artifacts"}
-                            </span>
-                          </div>
-                          <div className="cv-lobby-card-stat">
-                            <span className="cv-lobby-card-stat-n">{o.stats.departmentCount}</span>
-                            <span className="cv-lobby-card-stat-l">
-                              {o.stats.departmentCount === 1 ? "Dept" : "Depts"}
-                            </span>
-                          </div>
-                          <div className="cv-lobby-card-stat">
-                            <span className="cv-lobby-card-stat-n">{o.stats.edgeCount}</span>
-                            <span className="cv-lobby-card-stat-l">Edges</span>
-                          </div>
-                        </>
-                      ) : (
-                        <span className="cv-lobby-card-stat-muted">stats unavailable</span>
-                      )}
-                    </div>
-                  </Link>
+                {organizations.map((o) => (
+                  <WorkspaceCard key={o.id} workspace={o} variant="org" />
                 ))}
                 {!showCreate && (
                   <button
@@ -275,9 +265,9 @@ export default function LobbyPage() {
                         />
                       </svg>
                     </span>
-                    <span className="cv-lobby-add-title">New workspace</span>
+                    <span className="cv-lobby-add-title">New organization</span>
                     <span className="cv-lobby-add-sub">
-                      Workspaces hold your artifacts, agents, and grants.
+                      Shared workspace for a team, with invites + per-member grants.
                     </span>
                   </button>
                 )}
@@ -394,6 +384,69 @@ export default function LobbyPage() {
         </span>
       </footer>
     </div>
+  );
+}
+
+// Single workspace card. Two variants:
+//   - "personal" — bronze accent glyph, "Personal" badge instead of "Owner",
+//     subtle subtitle "Just you · private".
+//   - "org" — the existing card look (ink glyph, "Owner" badge).
+// Both share the same stats footer + hover treatment.
+function WorkspaceCard({
+  workspace,
+  variant,
+}: {
+  workspace: OrgWithStats;
+  variant: "personal" | "org";
+}) {
+  const o = workspace;
+  return (
+    <Link
+      key={o.id}
+      href={`/orgs/${o.id}/workspace`}
+      className={`cv-lobby-card${variant === "personal" ? " cv-lobby-card-personal" : ""}`}
+    >
+      <div className="cv-lobby-card-row">
+        <span className="cv-lobby-card-glyph">{glyph(o.name)}</span>
+        <span className="cv-lobby-card-badge">
+          {variant === "personal" ? "Personal" : "Owner"}
+        </span>
+      </div>
+      <div className="cv-lobby-card-name">{o.name}</div>
+      {o.description ? (
+        <div className="cv-lobby-card-desc">{o.description}</div>
+      ) : (
+        <div className="cv-lobby-card-desc cv-lobby-card-desc-muted">
+          {variant === "personal" ? "Just you · private" : o.id}
+        </div>
+      )}
+      <div className="cv-lobby-card-stats">
+        {o.statsLoading ? (
+          <span className="cv-lobby-card-stat-muted">loading…</span>
+        ) : o.stats ? (
+          <>
+            <div className="cv-lobby-card-stat">
+              <span className="cv-lobby-card-stat-n">{o.stats.artifactCount}</span>
+              <span className="cv-lobby-card-stat-l">
+                {o.stats.artifactCount === 1 ? "Artifact" : "Artifacts"}
+              </span>
+            </div>
+            <div className="cv-lobby-card-stat">
+              <span className="cv-lobby-card-stat-n">{o.stats.departmentCount}</span>
+              <span className="cv-lobby-card-stat-l">
+                {o.stats.departmentCount === 1 ? "Dept" : "Depts"}
+              </span>
+            </div>
+            <div className="cv-lobby-card-stat">
+              <span className="cv-lobby-card-stat-n">{o.stats.edgeCount}</span>
+              <span className="cv-lobby-card-stat-l">Edges</span>
+            </div>
+          </>
+        ) : (
+          <span className="cv-lobby-card-stat-muted">stats unavailable</span>
+        )}
+      </div>
+    </Link>
   );
 }
 

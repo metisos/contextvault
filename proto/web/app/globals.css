@@ -1946,6 +1946,17 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
   border-radius: 4px;
   background: transparent;
 }
+/* Personal-vault card uses the bronze accent for the glyph + badge so it
+ * reads as "yours" rather than "owned" — distinct from organization cards. */
+.cv-lobby-card-personal .cv-lobby-card-glyph {
+  background: linear-gradient(140deg, var(--accent), var(--accent-text));
+  color: #f6f3ec;
+}
+.cv-lobby-card-personal .cv-lobby-card-badge {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
 .cv-lobby-card-name {
   font-family: var(--font-display);
   font-weight: 400;
