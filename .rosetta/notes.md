@@ -178,3 +178,42 @@ Six product PRs in one session. All shipped, all typecheck-clean. Full prose in 
 - **Toolbar pattern in GraphView.** Fit + Reset buttons live in the top-right toolbar alongside Expand all / Collapse all. Fit computes a bbox of visible nodes (+padding for labels) and picks `scale = min(w/bboxW, h/bboxH) * 0.9` clamped to [0.2, 3]. Bottom-right hint chip reads `space-drag pan · ⌘-wheel zoom · pinch` using `--legend-bg + backdrop-filter` for the same glassy look as the edge legend. Reset disables when `tx===0 && ty===0 && scale===1`.
 
 - **Plan-then-code rhythm worked well.** `docs/PLAN_graph_canvas.md` carried three explicit open questions (persist viewport / trackpad pan / pinch in v1). User answered "yes" to all three in one message, then I implemented in one pass. No mid-flight scope creep. Pattern worth repeating for UX-heavy changes.
+
+### 2026-05-13 | claude — Operator ↔ CV integration matured (later session)
+
+Continuation of the day. Almost all work happened in `/root/agentpattern/`; the only CV-side artifact was the connection doc at `docs/CV_OPERATOR_CONNECTION.md`. Worth carrying back to CV-side because the discoveries about catalog response shapes and operator attribution affect any external HTTP consumer of CV.
+
+**Integration arc shipped** (multi-commit in agentpattern):
+- Multi-workspace connect — `config.workspaces[]` array per user, mints one cv_xxx per selected workspace via `Promise.allSettled` with fail-the-whole-call semantics. Legacy single-workspace docs migrate via read-time shim in `loadContextVaultConfig` (no Firestore mutation; next reconnect rewrites).
+- Per-operator identity in CV — `actor_id = operatorId` (the DO's `op-{ts36}-{rnd6}` id is already valid as a CV actor_id; no slugging). `display_name = operatorName`, which CV's `upsertMember` writes through to the workspace `members/{actor_id}` doc. Result: the operator shows up in Team Members under its real name, and every read/write hits provenance with `actor_id = operatorId`.
+- Five tools: `cv_workspaces`, `cv_search`, `cv_read`, `cv_list`, `cv_push`. All accept optional `workspace_id`; `resolveAuth` tries exact id match, then case-insensitive name match. Single-workspace users get auto-resolution.
+- System prompt in `app/api/agent/route.ts` injects: "You ({operatorName}) have access to N workspace(s). Your reads and writes are attributed to you in CV provenance. — {workspace_name} — workspace_id: {id} — {scope}." Leading with the human name was crucial — without it the LLM has no way to map "Metis Analytics" → `ws-mngwr1n8-uhqfgq`.
+
+**CV-side catalog shapes that bit me (HTTP-consumer perspective).** These are typed in CV's internal callers, so the field-name drift is invisible from inside CV. External HTTP consumers like agentpattern's tools see only JSON — and any drift between in-process types and HTTP-serialized field names is a silent bug:
+- `GET /api/cv/catalog` → `{departments: [{name, artifact_count}], …}`. It's `name`, NOT `dept`. I had `d.dept` → tool output `📁 undefined/` → operator concluded "no real structure".
+- `GET /api/cv/catalog/dept/:dept` → `{folders, artifacts}`. `folders` at this level.
+- `GET /api/cv/catalog/folder/:path` → `{subfolders, artifacts}`. `subfolders` at folder depth — NOT `folders`. Reading only `folders` made nested artifacts invisible past depth 1.
+- `GET /api/cv/artifacts?uri=` → `{artifact: {…}, version: {…}, content, extracted}`. NESTED objects, not flat. Reading `data.uri` returned undefined; needed `data.artifact.uri`.
+- The CV-side MetisOS chat (`proto/src/routes/chat.ts`) is structurally immune because it calls `buildWorkspaceCatalog` / `buildDeptCatalog` directly in-process with TypeScript types. Only HTTP-consumer code is at risk.
+
+**LLM tool-selection is description-driven, not runtime-driven (the real "Context Vault is disconnected" story).** Production logs showed `cv_list → cv_list → cv_search → give up` for "read the doc" — Titan was NEVER calling cv_read. The runtime was perfect; the descriptions were poisoning the choice:
+- `cv_read` description: "Use AFTER cv_search to fetch the contents of a relevant hit." → trained the LLM to always search first. When cv_search returned 0 hits, no fallback to cv_read on the URI cv_list had already surfaced.
+- `cv_search` description: "Use this BEFORE answering when the user asks about company-specific information." → dominated cv_read entirely; "find and read a doc" became "search regardless of cv_list output."
+- Fix that finally cracked it: **inline output hints next to the data**. Appending `"Each 📄 line above is a complete artifact URI. To fetch the content, call cv_read with that URI — no cv_search step needed."` to cv_list output flipped the sequence to `cv_list → cv_list → cv_read → (404 recovery via cv_search) → cv_read`. Output hints win over schema descriptions when they're right at the decision point.
+
+**LLM error-message paraphrasing was masking everything.** Tools returning `"Search failed (500): …"` got summarized by the LLM as "Context Vault is disconnected" — even when the connection was fine. Two-part fix:
+- Every transport error leads with "Context Vault IS connected — this is a <search/read/list/write>-side error, not a connection issue."
+- The literal "not connected" wording is reserved ONLY for `notConnectedResult` (genuine no-connector case).
+- The LLM stopped paraphrasing once the error explicitly contradicted the "disconnected" narrative.
+
+**agentpattern production debug flow (gold for next time):**
+- PM2 process `metisos` runs `.next/standalone/server.js` (cwd `/root/agentpattern`). Deploys: `git push origin main` → GH Actions CI (`gh run list`) → GitHub webhook → server's `deploy-webhook.py` → rebuild + `pm2 restart`. Fully automatic, ~2.5min from push to live.
+- After a push, **verify the bundle actually shipped** with `grep "<unique-string-from-your-edit>" /root/agentpattern/.next/server/chunks/*.js`. Multiple times today I assumed an issue was a code bug when the build hadn't yet rolled.
+- Live tool-sequence diagnostics: `pm2 logs metisos --lines N --nostream --raw | grep -E "AgentLoop|cv_"` shows `Iteration 1: [cv_list]`, etc. — exactly which tools the agent picked. THIS is what cracked the cv_read mystery. Without it I would've kept "fixing" runtime bugs that didn't exist.
+
+**Defense-in-depth on the connector doc shape.** The `Cannot read properties of undefined (reading 'length')` crash came from an unsafe cast in `loadContextVaultConfig`. Hardened:
+- `loadContextVaultConfig` returns null if the doc isn't legacy AND doesn't have a `workspaces` array.
+- `loadWorkspaces` in tools/contextvault.ts double-checks `Array.isArray(cfg.workspaces)`.
+- System-prompt block guards too. A doc in any partial/mid-migration shape now degrades to "not connected, reconnect" instead of crashing.
+
+**One unfinished v2:** today's model is 1 operator per user, so `connectors/{uid}__contextvault` works. When agentpattern supports multiple operators per user, this becomes `connectors/{uid}__{operatorId}__contextvault`, and the agent runtime needs `operatorId` threaded into `ExecuteToolContext` (today only `userId` is there). The schema change is small; the runtime threading is the actual work.

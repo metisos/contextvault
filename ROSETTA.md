@@ -229,6 +229,7 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 | `docs/SELFHOST.md` | End-to-end self-host install guide (Docker + bare-metal paths) |
 | `docs/PLAN_team_members_cli_selfhost.md` | The plan that drove PRs C/D/E/F (all shipped) |
 | `docs/PLAN_graph_canvas.md` | Pan/zoom infinite canvas + click-to-inspect in GraphView — shipped 2026-05-13 |
+| `docs/CV_OPERATOR_CONNECTION.md` | End-to-end flow of how a Digital Operator in MetisOS connects to CV workspaces — trust model, per-operator identity (`actor_id = operatorId`), member auto-registration, provenance attribution |
 | `docs/PLAN_agent_protocol.md` | Hierarchical catalog substrate — shipped, defines /catalog, /search, /artifacts/neighborhood |
 | `newprd.md` | Original production PRD (graph-filesystem design, 5 phases) |
 | `docs/RCOM_ARCHITECTURE.md` | Architecture diagrams + commentary on the daemon |
@@ -272,6 +273,16 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 - **CLI tokens are workspace-bound.** `cv login` creates a token for ONE workspace. To use multiple, run `cv login` per workspace; `cv use <orgId>` switches the active one. Credentials JSON stores them all keyed on orgId.
 - **`useSearchParams` requires Suspense in Next 16 prod builds.** Caught during PR-F.1. Three pages wrap their content in `<Suspense>`: `(auth)/sign-in`, `(auth)/sign-up`, `accept-invite`, `device`. New pages using it must do the same.
 - **React 19 `react-hooks/refs` lint forbids writing to `ref.current` during render.** `viewRef.current = view` directly in the function body errors with "Cannot update ref during render." Move the assignment inside `useEffect(() => { ref.current = x; }, [x])`. Caught by eslint only — tsc lets it through.
+- **CV catalog HTTP-response field names differ from internal types.** External HTTP consumers (e.g. agentpattern's `cv_*` tools) only see JSON, and any drift between in-process TypeScript types and serialized field names is a silent bug — invisible to CV-internal callers like `proto/src/routes/chat.ts` that read the typed result directly. Memorize:
+  - `GET /api/cv/catalog` → `{departments: [{**name**, artifact_count}], …}` — `name`, NOT `dept`.
+  - `GET /api/cv/catalog/dept/:dept` → `{folders, artifacts}`.
+  - `GET /api/cv/catalog/folder/:path` → `{**subfolders**, artifacts}` — `subfolders` at folder depth, NOT `folders`.
+  - `GET /api/cv/artifacts?uri=` → `{artifact, version, content, extracted}` — NESTED objects, not flat. `data.artifact.uri`, `data.version.version`.
+- **LLM tool selection is description-driven, not runtime-driven.** Two anti-patterns burned a full session of "Context Vault is disconnected" debugging that turned out to be tool-routing, not transport:
+  - `"Use AFTER cv_search to fetch the contents of a relevant hit"` in cv_read's description trained the LLM to always search first; cv_read got skipped even when the URI was already in hand from cv_list.
+  - `"Use this BEFORE answering"` in cv_search dominated peer tools entirely.
+  - Output-level nudges win over schema descriptions when they're right at the decision point. Appending `"Each 📄 line above is a complete artifact URI. To fetch the content, call cv_read with that URI — no cv_search step needed."` to cv_list output was the fix that worked.
+- **LLM error-message paraphrasing masks transport reality.** Generic errors like `"Search failed (500): ..."` get summarized by the LLM as "the connector is broken" even when the connection is fine. Every transport error from external CV consumers should lead with `"Context Vault IS connected — this is a <X>-side error, not a connection issue."` Reserve the literal "not connected" wording for the genuine no-connector case.
 - **Two PRDs, only one is current.** `prd.md` is the original tier-A/B-validation plan. It is **superseded** by `newprd.md` (graph filesystem, no tiers). If you find yourself reading `prd.md` for a current decision, stop and switch.
 - **Don't reintroduce tiers.** `newprd.md` explicitly drops them ("No tiers. No thermal metaphors. No auto-loading."). Christian cut them deliberately. Never propose adding them back unprompted.
 - **Don't modify `harness.py`, `eval_tasks.py`, or the metric formula** unless explicitly running a brand-new research program. The whole point of the ratchet loop is that the harness is fixed.
@@ -431,6 +442,20 @@ The dispatch lives in `fetchSourceContent()` in `proto/web/lib/import-runner.ts`
 - `docs/PLAN_uniform_app_aesthetic.md` — H-series plan (mostly superseded by the agentpattern token alignment)
 - `docs/PLAN_public_repo.md` — proposed open-sourcing strategy; "link to contextsync-protocol from landing" was the decided path
 
+### 2026-05-13 | claude — Operator↔CV integration matured (multi-workspace, per-operator identity, tool-routing lessons)
+
+Almost entirely an agentpattern-side arc, with one new CV-side doc (`docs/CV_OPERATOR_CONNECTION.md`). What's worth carrying back here:
+
+**Integration state.** The connector is now multi-workspace (`config.workspaces[]`), per-operator (CV `actor_id = operatorId`, `display_name = operatorName`, so reads/writes attribute to the DO by name in Team Members + Provenance), and resilient (read-time legacy shim, defensive shape checks). Five tools: `cv_workspaces`, `cv_search`, `cv_read`, `cv_list`, `cv_push` — all accept optional `workspace_id` with case-insensitive name fallback. The system prompt injection in agentpattern lists accessible workspaces by human name → ws-id, so the LLM can map "Metis Analytics" → `ws-mngwr1n8-uhqfgq`.
+
+**CV-side discoveries (HTTP-consumer perspective).** Captured as new Gotchas above. Workspace-root catalog returns `departments[].name` (not `.dept`); folder-level returns `subfolders` (not `folders`); `GET /artifacts?uri=` returns NESTED `{artifact, version}` not flat. CV's in-app chat at `proto/src/routes/chat.ts` is structurally immune to this because it reads the typed result in-process — only HTTP consumers get bitten.
+
+**Tool descriptions matter more than runtime fixes.** Full session of "Context Vault is disconnected" debugging turned out to be tool-routing, not transport. cv_read's description said "Use AFTER cv_search" → LLM always searched first, gave up when search returned 0 hits even with a URI in hand from cv_list. cv_search's "Use this BEFORE answering" dominated peer tools. Output-level nudges next to the data ("Each 📄 line above is a complete artifact URI. To fetch the content, call cv_read with that URI") were what finally flipped the iteration sequence. Captured as a Gotcha.
+
+**Production debug loop (PM2 + GH webhook).** agentpattern's `metisos` PM2 process runs `.next/standalone/server.js`. Push → GH Actions → webhook → rebuild + restart, ~2.5min. To verify a deploy: `grep "<unique-string>" /root/agentpattern/.next/server/chunks/*.js`. To diagnose tool routing: `pm2 logs metisos --lines N --nostream --raw | grep -E "AgentLoop|cv_"`. These shortcuts cracked the cv_read mystery — without log-driven evidence I'd still be "fixing" runtime bugs that didn't exist.
+
+**Outstanding v2.** Today's `connectors/{uid}__contextvault` doc is keyed by USER. When agentpattern supports multiple operators per user, the schema needs to become `connectors/{uid}__{operatorId}__contextvault`, and the agent runtime needs `operatorId` in `ExecuteToolContext` (today only `userId` is there). Schema is small; runtime threading is the work.
+
 ### 2026-05-13 | claude — Graph canvas pan/zoom + click-to-inspect + Uploads vocab pivot
 
 Two UX issues fixed in one session, both gated behind explicit plan-then-code with `docs/PLAN_graph_canvas.md`.
@@ -449,6 +474,6 @@ Two UX issues fixed in one session, both gated behind explicit plan-then-code wi
 
 <!-- rosetta:version:1.0 -->
 <!-- rosetta:last-updated:2026-05-13 -->
-<!-- rosetta:session:graph-canvas-pan-zoom-plus-uploads-vocab-pivot -->
-<!-- rosetta:next-review:after a real user uses pan/zoom on a populated workspace and reports on the gesture mapping -->
+<!-- rosetta:session:operator-cv-integration-matured-plus-graph-canvas -->
+<!-- rosetta:next-review:after Titan or another operator runs end-to-end against a populated Metis Analytics workspace and reports back; also after the agent runtime threads operatorId so per-operator connector storage can ship -->
 
