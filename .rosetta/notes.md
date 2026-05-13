@@ -128,3 +128,53 @@ Six product PRs in one session. All shipped, all typecheck-clean. Full prose in 
 **Plan docs (now both marked SHIPPED):**
 - `docs/PLAN_lobby_arcade_bulk.md` — covers PRs A + B
 - `docs/PLAN_team_members_cli_selfhost.md` — covers PRs C + D + E + F
+
+### 2026-05-11 | claude
+
+- **MetisOS design tokens are the source of truth — `/root/agentpattern/app/globals.css` is canonical.** When syncing Context Vault's palette, copy exactly: bronze `#B68C5A` accent, `#8E6A3F` deep, `#E8C794` gold-glow lift, cream `#F6F3EC` page bg, ink `#1A1612`. Dark mode is **cool-neutral** (`#0B0B0D` / `#131317` / `#1A1A20`) with cool-white text (`#ECECEE`) — the bronze accent provides warmth. Earlier "warm coffee" dark mode was wrong; it fights the accent. Memory `reference_metisos_design_tokens.md` captures this.
+
+- **Fonts: Instrument Serif (display), Inter (body), JetBrains Mono.** Agentpattern's `--serif` var points at Fraunces but no UI references it — every "MetisOS" wordmark + H1 uses `.serif-font` class = Instrument Serif. Match this.
+
+- **Cross-app Firebase trust just works.** Both apps live in the same `metisos-prod` project. An ID token minted in agentpattern (Firebase Web SDK on metisos.co) verifies cleanly in CV's `verifyBearer` against the same project. No OAuth handshake for server-to-server cross-app calls — just forward `Authorization: Bearer <id-token>`. The canonical demo is `proto/scripts/cross-app-smoke.ts`.
+
+- **To mint a Firebase ID token from a server script** (for smoke tests / debugging): Admin SDK `createCustomToken(uid)` → POST to `https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key={NEXT_PUBLIC_FIREBASE_API_KEY}` with `{ token, returnSecureToken: true }` → response has `idToken`. Run from `/root/agentpattern/` where `firebase-admin` lives in node_modules. Web API key is `AIzaSyDN4b9jAdi15leMSB9ctzz18olFGQ3Z2EA` (it's the public web SDK key — same value baked into the production frontend).
+
+- **CV's Next.js proxy at `/api/cv/*` is dual-auth.** Firebase ID token → re-verifies via Firebase Admin, then forwards. `Bearer cv_*` (operator/agent key) → skips Firebase verify and forwards straight to the daemon (daemon hashes + verifies cv_ tokens itself). This is what lets MetisOS-side tools call the public `contextvault.metisos.co/api/cv/...` hostname server-side without needing CORS or Firebase auth.
+
+- **Personal workspace bootstrap is on the `/api/orgs` GET path, not a Firebase trigger.** `ensurePersonalWorkspace(uid)` uses Firestore `.create()` on the deterministic id `ws-personal-{uid[:12]}` — if two tabs race, one gets "already-exists" and we swallow it. Cost: 1 extra `.get()` per `/api/orgs` request after the first. Bootstrap = workspace doc + member doc + `workspace_type: "personal"`.
+
+- **`workspace_type` is the pivot field for personal-vs-org UX.** Surface in: lobby card variant, sidebar label ("spaces" vs "departments"), `DepartmentsTree` "all spaces", `FilesView` placeholder, `WorkspaceView` header ("Your vault"). Empty personal vault gets `PersonalEmptyState` with 5 starter spaces (`inbox/`, `notes/`, `drafts/`, `projects/`, `reading/`) seeded via the existing `/artifacts` POST.
+
+- **For Google Workspace imports use the per-product Arcade toolkits, NOT GoogleDrive.** `GoogleDrive.DownloadFile` only handles real binaries and refuses `.gdoc`/`.gsheet`. Use `GoogleDocs.GetDocumentAsDocmd` (returns markdown string) and `GoogleSheets.GetSpreadsheet` (returns cell-grid JSON → serialize to CSV via `spreadsheetToCsv()`). Slides/Forms/Drawings still skip — no good Arcade tool. Dispatch pattern: `fetchSourceContent()` in `proto/web/lib/import-runner.ts` keyed on `mime_type`.
+
+- **Arcade tools sometimes return HTTP 200 with an error object in `output`.** TOOL_RUNTIME_FATAL responses come through the happy path with `{error: {message, kind}}`. Without a defensive check, `normalizeDriveOutput`'s last-resort branch JSON-stringifies the error and writes it to the vault as an `application/json` artifact. `looksLikeArcadeError(output)` is the guard — call it after every `execTool` consumer.
+
+- **Connector storage in agentpattern is per-USER, not per-operator.** Firestore `connectors` collection holds `{userId, type, enabled, config}`. Multiple operators of the same user share the connector config. "Operator gets its own cv_ token with its own actor_id" requires threading `operatorId` through `ExecuteToolContext` — runtime change deferred to v2. Today: every user's operators attribute in CV as one `op-metisos-{uid[:12]}` actor.
+
+- **The Arcade tool catalog is split by product, not by service.** `GoogleDrive`, `GoogleDocs`, `GoogleSheets` are three separate toolkits with three separate OAuth-scope authorizations. First call against a new toolkit returns `needsAuth: true` with a Google OAuth URL even when the user already connected Drive — they need to re-OAuth for each toolkit.
+
+- **CV repo is private; the public-facing pitch links to `github.com/metisos/contextsync-protocol`.** Landing CTA "Read the open spec" routes there. "Self-host" + "CLI" nav links go to the npm package pages (`contextvault-daemon`, `contextvault-cli`). DON'T link the landing at `github.com/metisos/contextvault` — it 404s for everyone not on the team.
+
+- **Turbopack's image decoder rejects palette-type PNGs inside .ico.** Build fails with "Format error decoding Ico: The PNG is not in RGBA format!" Fix: use Next 16's `app/icon.png` convention (RGBA, 8-bit, color-type=6) + `app/icon.svg` for SVG. Drop favicon.ico. `convert ... -define png:color-type=6 -depth 8 -type TrueColorAlpha PNG32:icon.png` produces the right shape.
+
+- **CV's daemon delete is soft-delete (sets `deleted_at`).** Dashboard's Delete button (in `DetailPanel`) confirms before sending; demo workspaces hide it via `!org.isDemo` gate. Recoverable via direct SQLite if the user changes their mind.
+
+- **Chat suggested prompts derive from workspace state.** `buildSuggestions(org, artifacts)` in `ChatPanel.tsx` reads top-level segment counts, most recently created artifact name, and `workspace_type` to generate 3 chips. Memoized on `[org, artifacts]` — chips reroll when a new artifact lands. Personal vaults read "space" instead of "department".
+
+- **PR-J series e2e smoke is in `STATUS_metisos_cv_integration.md`** — the live verified flow: workspaces proxy → connect → status → use cv_ token to fetch /api/cv/catalog → disconnect. Run it from `/root/agentpattern/` so firebase-admin imports work.
+
+### 2026-05-13 | claude
+
+- **GraphView pan/zoom is the standard Figma pattern, not a bigger SVG.** Viewport state `{tx, ty, scale}` wraps the three rendered `<g>` groups (containment edges, typed edges, nodes) in one transform. Nodes live in world coords; drag math converts via `world = (clientX - rect.left - tx) / scale`. Position clamps loosened from viewport-bound to ±10,000 world units in BOTH the pre-stabilize loop AND the per-tick physics loop — if you only loosen one, nodes you drag past the old edge get yanked back. Per-workspace persist as `cv-graph-view-{orgId}` in localStorage. Background grid pans via `backgroundPosition: ${tx}px ${ty}px` and scales via `backgroundSize: ${24 * scale}px` so the dots stay anchored to world space.
+
+- **Pan/pinch/zoom state machine.** Node circles `stopPropagation` on their own pointerdown, so canvas-level pointer events only fire on empty canvas. Refs hold: (a) `pointersRef: Map<id, {x,y}>` of active pointers, (b) `panRef` when spaceHeld + 1 pointer, (c) `pinchRef` when `pointers.size === 2` (records initial distance + midpoint + tx/ty/scale to anchor the gesture). Wheel handler: `ctrl/meta = zoom-to-cursor` via `Math.exp(-deltaY * 0.01)`; non-ctrl = pan by `(deltaX, deltaY)`. This is the right mapping for BOTH trackpad two-finger swipe AND mouse wheel users — the alternate "wheel zooms" approach fights trackpad gestures. Wheel handler MUST register with `{passive: false}` AND call `preventDefault()` to stop browser page scroll. Wrapper needs `touchAction: "none"` for proper gesture handling.
+
+- **Next 16 / React 19 lint blocks ref-writes during render.** `viewRef.current = view` directly in the function body fails `react-hooks/refs` ("Cannot update ref during render"). Fix: move the assignment inside `useEffect(() => { ref.current = x; }, [x])`. Caught by eslint, NOT by tsc. Adds a microtask delay to ref freshness, but for the "current snapshot for event handlers" use case that's fine — event handlers fire after the commit.
+
+- **Click semantics on artifact nodes are now metadata-first.** Plain click on an artifact node sets `selectedUri` (DetailPanel opens) but does NOT call `setViewerUri` — opening the doc viewer requires a deliberate second click on DetailPanel's primary "Open" button (`DetailPanel.tsx:83-90`). Protects against accidental viewer-loads when graph-browsing. Alt-click on a pinned node still releases the pin (unchanged).
+
+- **`workspace_type` pivot is now applied in the Uploads view.** Personal vaults read "Space" not "Department" in: field label, select prompt, "+ New …" option, custom-input placeholder (`inbox, notes, drafts, projects, reading` vs `engineering, sales, legal`), folder placeholder, drop-zone empty state, the URI-preview prefix hint. Storage layer untouched — the variable is still called `dept`, the URI segment is still `ctx://{ws}/{dept}/{...}` because the daemon doesn't care what the segment is called downstream. The pivot is now applied across Sidebar, WorkspaceView header, DepartmentsTree, FilesView placeholder, ChatPanel suggestions, AND Uploads.
+
+- **Toolbar pattern in GraphView.** Fit + Reset buttons live in the top-right toolbar alongside Expand all / Collapse all. Fit computes a bbox of visible nodes (+padding for labels) and picks `scale = min(w/bboxW, h/bboxH) * 0.9` clamped to [0.2, 3]. Bottom-right hint chip reads `space-drag pan · ⌘-wheel zoom · pinch` using `--legend-bg + backdrop-filter` for the same glassy look as the edge legend. Reset disables when `tx===0 && ty===0 && scale===1`.
+
+- **Plan-then-code rhythm worked well.** `docs/PLAN_graph_canvas.md` carried three explicit open questions (persist viewport / trackpad pan / pinch in v1). User answered "yes" to all three in one message, then I implemented in one pass. No mid-flight scope creep. Pattern worth repeating for UX-heavy changes.

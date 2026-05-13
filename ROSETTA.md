@@ -228,6 +228,7 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 | `docs/RELEASE.md` | v0.1.0 release checklist — npm publish, Docker push, Drive test |
 | `docs/SELFHOST.md` | End-to-end self-host install guide (Docker + bare-metal paths) |
 | `docs/PLAN_team_members_cli_selfhost.md` | The plan that drove PRs C/D/E/F (all shipped) |
+| `docs/PLAN_graph_canvas.md` | Pan/zoom infinite canvas + click-to-inspect in GraphView — shipped 2026-05-13 |
 | `docs/PLAN_agent_protocol.md` | Hierarchical catalog substrate — shipped, defines /catalog, /search, /artifacts/neighborhood |
 | `newprd.md` | Original production PRD (graph-filesystem design, 5 phases) |
 | `docs/RCOM_ARCHITECTURE.md` | Architecture diagrams + commentary on the daemon |
@@ -270,6 +271,7 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 - **`@inquirer/prompts` is the menu library**, not commander or `inquirer` (the older v8 package). They have different APIs. The interactive CLI menu uses `select` + `input` from `@inquirer/prompts`.
 - **CLI tokens are workspace-bound.** `cv login` creates a token for ONE workspace. To use multiple, run `cv login` per workspace; `cv use <orgId>` switches the active one. Credentials JSON stores them all keyed on orgId.
 - **`useSearchParams` requires Suspense in Next 16 prod builds.** Caught during PR-F.1. Three pages wrap their content in `<Suspense>`: `(auth)/sign-in`, `(auth)/sign-up`, `accept-invite`, `device`. New pages using it must do the same.
+- **React 19 `react-hooks/refs` lint forbids writing to `ref.current` during render.** `viewRef.current = view` directly in the function body errors with "Cannot update ref during render." Move the assignment inside `useEffect(() => { ref.current = x; }, [x])`. Caught by eslint only — tsc lets it through.
 - **Two PRDs, only one is current.** `prd.md` is the original tier-A/B-validation plan. It is **superseded** by `newprd.md` (graph filesystem, no tiers). If you find yourself reading `prd.md` for a current decision, stop and switch.
 - **Don't reintroduce tiers.** `newprd.md` explicitly drops them ("No tiers. No thermal metaphors. No auto-loading."). Christian cut them deliberately. Never propose adding them back unprompted.
 - **Don't modify `harness.py`, `eval_tasks.py`, or the metric formula** unless explicitly running a brand-new research program. The whole point of the ratchet loop is that the harness is fixed.
@@ -392,10 +394,61 @@ Full release checklist with commands: `docs/RELEASE.md`.
 
 **Smoke status:** typecheck + lint clean across daemon (`proto/`), web (`proto/web/`), CLI (`cli/`). Next.js standalone build succeeds (16 routes static or dynamic as expected). CLI built artifact runs (`node cli/dist/index.js --version` → `0.1.0`). Demo workspace data + members APIs verified live against `metisos-prod`. Live end-to-end test of human-invite flow + cv_ token from a curl is still pending.
 
+### 2026-05-11 | claude-opus-4-7 — Design unification + MetisOS integration + personal vaults + Workspace exports (PRs H–J + post-J fixes)
+
+Big arc that pulled Context Vault into the MetisOS family — visually, identity-wise, and via real plumbing.
+
+**PRs H — Design unification.** Landing page editorial pass (full-width, "cv" serif tile logo, cream/ink palette, Powered-by-MetisOS footer). Lobby split into Personal / Organizations / Demo sections. Dashboard `ThemeToggle` (sun/moon). After Christian pointed at the agentpattern repo, tokens were re-synced to MetisOS exactly: bronze `#B68C5A`, cream `#F6F3EC`, ink `#1A1612`, gold-glow `#E8C794`. Memory `reference_metisos_design_tokens.md` captures the canonical values. Dark mode is intentionally **cool-neutral** (`#0B0B0D`/`#131317`/`#1A1A20`) with bronze providing the warmth — earlier "warm coffee" dark mode was a wrong turn that fights the accent.
+
+**PR-J — MetisOS ↔ Context Vault integration.** Six phases, **two repos, ~13 commits, e2e smoke green against production**. The whole thing is in `docs/PLAN_metisos_cv_integration.md` + `docs/STATUS_metisos_cv_integration.md`. Key wins:
+
+  - **Cross-app trust pattern**: both apps share Firebase project `metisos-prod`. A Firebase ID token minted in agentpattern verifies cleanly inside CV's `verifyBearer` — same Admin SDK, same project. No OAuth needed for cross-app server-to-server calls; just forward the user's ID token. See `proto/scripts/cross-app-smoke.ts` for the canonical proof.
+  - **`source` field on every API key**: `dashboard | cli | metisos | self-host`. Legacy keys default to `dashboard`. Lets the admin UI group connections by app.
+  - **`workspace_type` field + personal-workspace auto-bootstrap**: every user gets a deterministic personal workspace (`ws-personal-{uid[:12]}`) on first `GET /api/orgs` hit. Idempotent via Firestore `.create()` — concurrent tabs race-safely collide on "already-exists." Personal vaults read as "spaces" everywhere instead of "departments"; empty personal vaults get a friendly first-run panel offering 5 starter spaces (`inbox/`, `notes/`, `drafts/`, `projects/`, `reading/`).
+  - **Connector type `contextvault`** registered in agentpattern's `/api/connectors/types`. Self-contained connect modal (`components/ContextVaultConnectModal.tsx`) with workspace picker + grant scope (read-only default). POST to `/api/connectors/contextvault` forwards the user's Firebase ID token to CV, mints a scoped `cv_xxx` operator key, stamps `source=metisos`, stores in Firestore `connectors` collection (per-user, same pattern as telegram).
+  - **Four CV tools** in `lib/agent/tools/contextvault.ts`: `cv_search`, `cv_read`, `cv_list`, `cv_push`. Read the cv_ token by userId; call `https://contextvault.metisos.co/api/cv/*`; errors surface as `ToolResult` messages so the model can self-correct.
+  - **CV proxy at `/api/cv/*` now passes `Bearer cv_*` tokens straight through** to the daemon without Firebase verify (the cv_ branch in `proto/web/app/api/cv/[...path]/route.ts`). Required for the agentpattern tools to reach the public CV hostname.
+  - **Per-operator attribution is v2** — today all of a user's operators share one `op-metisos-{uid[:12]}` actor on CV. Real per-operator requires threading `operator_id` through `ExecuteToolContext` — agentpattern runtime change.
+
+**Workspace export (Docs / Sheets) shipped in commit `a5f625d`.** Arcade's `GoogleDrive.DownloadFile` refuses Google-native files (they have no binary form — they live in Google's database, must be `/export`ed). New path:
+
+  - Google Doc  → `GoogleDocs.GetDocumentAsDocmd`  → markdown (`.md` extOverride)
+  - Google Sheet → `GoogleSheets.GetSpreadsheet`   → CSV via `spreadsheetToCsv()` walking the cell grid
+  - Slides / Forms / Drawings → still `status: "skipped"` with a friendly "convert to PDF" message (no Arcade tool path yet)
+  - Anything else → `GoogleDrive.DownloadFile` (unchanged)
+
+The dispatch lives in `fetchSourceContent()` in `proto/web/lib/import-runner.ts`. Two sentinel error classes (`IngestSkip`, `IngestFail`) let per-mime helpers express the right status without manual plumbing. `looksLikeArcadeError()` catches the case where Arcade returns 200 with an error object in `output` — caught before `normalizeDriveOutput` could JSON-stringify the error into an artifact.
+
+**Other UX polish from this arc:** node drag-and-pin in `GraphView` (alt-click to release); browser tab favicon swapped from the Vercel default to a `cv` tile (multi-size PNG since Turbopack rejected our `.ico` for not being RGBA); landing nav links rerouted (Docs/Self-host/CLI go to npm or the contextsync-protocol repo since `contextvault` is private); landing hero CTA renamed to "Read the open spec" pointing at `github.com/metisos/contextsync-protocol`; lede rewrite ("One source of truth for the documents your team writes and the context your agents read…"); chat suggested prompts now derived from workspace state — `buildSuggestions(org, artifacts)` looks at top-dept, most-recent artifact, workspace_type to generate 3 grounded chips per workspace.
+
+**Files dropped during this arc:**
+- `proto/web/app/favicon.ico` — replaced by `app/icon.png` (RGBA) + `app/icon.svg`. Turbopack's image decoder is strict.
+
+**Plan + status docs (this arc):**
+- `docs/DISCUSS_metisos_contextvault_integration.md` — pre-J exploration
+- `docs/PLAN_metisos_cv_integration.md` — the J-series plan
+- `docs/STATUS_metisos_cv_integration.md` — closure / e2e green
+- `docs/PLAN_uniform_app_aesthetic.md` — H-series plan (mostly superseded by the agentpattern token alignment)
+- `docs/PLAN_public_repo.md` — proposed open-sourcing strategy; "link to contextsync-protocol from landing" was the decided path
+
+### 2026-05-13 | claude — Graph canvas pan/zoom + click-to-inspect + Uploads vocab pivot
+
+Two UX issues fixed in one session, both gated behind explicit plan-then-code with `docs/PLAN_graph_canvas.md`.
+
+**GraphView — infinite canvas.** The graph was viewport-clamped: physics ticks and drag both bounded positions to `[padX, size.w − padX]`, so "drag this group to the right" had nowhere to go. Now nodes live in world coords, and the three rendered `<g>` groups (containment edges, typed edges, nodes) sit inside one transform group `transform="translate(tx,ty) scale(s)"`. Viewport state `{tx, ty, scale}` persists per workspace at `cv-graph-view-{orgId}` in localStorage. Pan = space-drag on empty canvas. Zoom = ⌘/Ctrl-wheel toward cursor (`Math.exp(-deltaY * 0.01)`, clamped to [0.2, 3]). Plain wheel = pan-by-delta (right for trackpad two-finger swipe AND mouse wheel). Pinch = two pointers anchored to their midpoint. Position clamps loosened to ±10,000 world units in both the pre-stabilize and per-tick loops (loosening only one fails — nodes get yanked back). Wheel handler MUST register with `{passive: false}` and `preventDefault()` to stop page scroll. Wrapper needs `touchAction: "none"`. Background grid pans via `backgroundPosition` and scales via `backgroundSize`. New Fit + Reset toolbar buttons; bottom-right hint chip reads `space-drag pan · ⌘-wheel zoom · pinch`.
+
+**GraphView — click semantics.** Artifact clicks no longer auto-open the doc viewer. The click sets `selectedUri` only — DetailPanel slides in and the user clicks its existing primary "Open" button (`DetailPanel.tsx:83-90`) to load the doc. Protects against accidental loads when graph-browsing.
+
+**Uploads — `workspace_type` pivot.** The Uploads view still said "department" everywhere even in personal vaults. Now gated on `org.workspace_type === "personal"`: field label, select prompt, "+ New …" option, custom-input placeholder (`inbox, notes, drafts, projects, reading` vs `engineering, sales, legal`), folder placeholder, drop-zone empty state, URI-preview hint. Storage untouched — variable is still `dept`, URI segment is still `ctx://{ws}/{dept}/{...}`. Pivot now applied across Sidebar, WorkspaceView, DepartmentsTree, FilesView, ChatPanel, AND Uploads.
+
+**Lint discovery: React 19 ref-write rule.** `viewRef.current = view` directly in render body fails `react-hooks/refs`. Fix is to move into a `useEffect`. Captured as a Gotcha. eslint catches it, tsc doesn't.
+
+**Smoke:** `tsc --noEmit` exit 0, `eslint` exit 0 on both touched files. No `npm run build` run this session per user request.
+
 ---
 
 <!-- rosetta:version:1.0 -->
-<!-- rosetta:last-updated:2026-05-10 -->
-<!-- rosetta:session:PRs-A-through-F-shipped -->
-<!-- rosetta:next-review:after first external user runs `cv login` + invites someone via the dashboard -->
+<!-- rosetta:last-updated:2026-05-13 -->
+<!-- rosetta:session:graph-canvas-pan-zoom-plus-uploads-vocab-pivot -->
+<!-- rosetta:next-review:after a real user uses pan/zoom on a populated workspace and reports on the gesture mapping -->
 
