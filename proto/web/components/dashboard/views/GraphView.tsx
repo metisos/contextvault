@@ -134,9 +134,40 @@ function radiusFor(kind: NodeKind): number {
 // ---- Component ----------------------------------------------------------
 
 export function GraphView({ dept }: { dept: string | null }) {
-  const { artifacts, edges, selectedUri, setSelectedUri, setViewerUri } = useDashboard();
+  const { org, artifacts, edges, selectedUri, setSelectedUri } = useDashboard();
   const wrapRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 1000, h: 700 });
+
+  // Viewport — pan/zoom over a virtual world. Persisted per workspace.
+  const [view, setView] = useState<{ tx: number; ty: number; scale: number }>(() => {
+    if (typeof window === "undefined") return { tx: 0, ty: 0, scale: 1 };
+    try {
+      const raw = window.localStorage.getItem(`cv-graph-view-${org.id}`);
+      if (raw) {
+        const v = JSON.parse(raw);
+        if (typeof v?.tx === "number" && typeof v?.ty === "number" && typeof v?.scale === "number") {
+          return { tx: v.tx, ty: v.ty, scale: Math.max(0.2, Math.min(3, v.scale)) };
+        }
+      }
+    } catch {}
+    return { tx: 0, ty: 0, scale: 1 };
+  });
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+    try {
+      window.localStorage.setItem(`cv-graph-view-${org.id}`, JSON.stringify(view));
+    } catch {}
+  }, [view, org.id]);
+
+  // Panning + pinch state. Mutually exclusive with node drag — node circles
+  // stopPropagation in their own pointerdown, so canvas pointer events only
+  // fire on empty space.
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const spaceHeldRef = useRef(false);
+  const panRef = useRef<{ startX: number; startY: number; startTx: number; startTy: number } | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; midX: number; midY: number; scale: number; tx: number; ty: number } | null>(null);
 
   // Hierarchy is derived from artifacts; recomputed when the artifact set changes.
   const { nodes: hierarchy, childrenByParent } = useMemo(
@@ -299,8 +330,10 @@ export function GraphView({ dept }: { dept: string | null }) {
           n.vy *= 0.82;
           n.x += n.vx;
           n.y += n.vy;
-          n.x = Math.max(60, Math.min(size.w - 60, n.x));
-          n.y = Math.max(50, Math.min(size.h - 120, n.y));
+          // Soft world bound to guard against numerical drift (no longer
+          // viewport-bound — the canvas is virtually infinite).
+          n.x = Math.max(-10000, Math.min(10000, n.x));
+          n.y = Math.max(-10000, Math.min(10000, n.y));
         }
         alpha *= 0.99;
       }
@@ -440,8 +473,6 @@ export function GraphView({ dept }: { dept: string | null }) {
         n.vy += (cy - n.y) * GRAVITY * alpha;
       }
 
-      const padX = 60;
-      const padY = 50;
       for (const n of visibleArr) {
         if (n.fx != null) {
           n.x = n.fx;
@@ -460,8 +491,9 @@ export function GraphView({ dept }: { dept: string | null }) {
         }
         n.x += n.vx;
         n.y += n.vy;
-        n.x = Math.max(padX, Math.min(size.w - padX, n.x));
-        n.y = Math.max(padY, Math.min(size.h - padY - 80, n.y));
+        // Soft world bound — canvas is virtually infinite via pan/zoom.
+        n.x = Math.max(-10000, Math.min(10000, n.x));
+        n.y = Math.max(-10000, Math.min(10000, n.y));
       }
 
       alphaRef.current = Math.max(0.02, alpha * 0.992);
@@ -545,8 +577,10 @@ export function GraphView({ dept }: { dept: string | null }) {
       const drag = draggingRef.current;
       if (!drag) return;
       drag.moved = true;
-      const x = e.clientX - drag.rect.left;
-      const y = e.clientY - drag.rect.top;
+      // Screen → world: subtract the viewport translation, then unscale.
+      const v = viewRef.current;
+      const x = (e.clientX - drag.rect.left - v.tx) / v.scale;
+      const y = (e.clientY - drag.rect.top - v.ty) / v.scale;
       alphaRef.current = 0.5;
       setSimNodes((prev) => {
         if (!prev) return prev;
@@ -593,9 +627,11 @@ export function GraphView({ dept }: { dept: string | null }) {
           const node = hierarchyMap.get(drag.id);
           if (node) {
             if (node.kind === "artifact") {
+              // Click selects the node so DetailPanel slides in for inspection.
+              // Opening the doc itself is a deliberate second action via the
+              // panel's "Open" button — protects against accidental loads.
               const uri = node.id.replace(/^artifact:/, "");
               setSelectedUri(uri);
-              setViewerUri(uri);
             } else {
               toggleExpand(node.id);
             }
@@ -612,6 +648,180 @@ export function GraphView({ dept }: { dept: string | null }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hierarchyMap]);
+
+  // ---- Pan / zoom: canvas interaction --------------------------------------
+
+  // Space-key held = "pan mode" — clicking and dragging on empty canvas
+  // translates the viewport instead of doing nothing. Cursor flips to "grab".
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Space" && !spaceHeldRef.current) {
+        // Don't hijack space when an input has focus.
+        const t = e.target as HTMLElement | null;
+        const tag = t?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || t?.isContentEditable) return;
+        spaceHeldRef.current = true;
+        setSpaceHeld(true);
+        e.preventDefault();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        spaceHeldRef.current = false;
+        setSpaceHeld(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, []);
+
+  // Canvas pan + pinch. Pointers that land on a node call stopPropagation in
+  // onPointerDown (line ~558), so these handlers only fire on empty canvas.
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+
+    const onDown = (e: PointerEvent) => {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointersRef.current.size === 2) {
+        // Two pointers — start a pinch. Compute initial distance + midpoint
+        // in screen coords (translated by wrapper rect).
+        const rect = wrap.getBoundingClientRect();
+        const pts = Array.from(pointersRef.current.values());
+        const [a, b] = pts;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const midX = (a.x + b.x) / 2 - rect.left;
+        const midY = (a.y + b.y) / 2 - rect.top;
+        pinchRef.current = {
+          dist,
+          midX,
+          midY,
+          scale: viewRef.current.scale,
+          tx: viewRef.current.tx,
+          ty: viewRef.current.ty,
+        };
+        panRef.current = null;
+        return;
+      }
+      if (spaceHeldRef.current) {
+        panRef.current = {
+          startX: e.clientX,
+          startY: e.clientY,
+          startTx: viewRef.current.tx,
+          startTy: viewRef.current.ty,
+        };
+        (wrap as HTMLElement).setPointerCapture?.(e.pointerId);
+        e.preventDefault();
+      }
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (pointersRef.current.has(e.pointerId)) {
+        pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+      const pinch = pinchRef.current;
+      if (pinch && pointersRef.current.size >= 2) {
+        const pts = Array.from(pointersRef.current.values()).slice(0, 2);
+        const [a, b] = pts;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const k = dist / pinch.dist;
+        const newScale = Math.max(0.2, Math.min(3, pinch.scale * k));
+        const realK = newScale / pinch.scale;
+        // Zoom anchored on the initial pinch midpoint, in screen coords.
+        const tx = pinch.midX - (pinch.midX - pinch.tx) * realK;
+        const ty = pinch.midY - (pinch.midY - pinch.ty) * realK;
+        setView({ tx, ty, scale: newScale });
+        return;
+      }
+      const pan = panRef.current;
+      if (pan) {
+        setView({
+          tx: pan.startTx + (e.clientX - pan.startX),
+          ty: pan.startTy + (e.clientY - pan.startY),
+          scale: viewRef.current.scale,
+        });
+      }
+    };
+
+    const onUp = (e: PointerEvent) => {
+      pointersRef.current.delete(e.pointerId);
+      if (pointersRef.current.size < 2) pinchRef.current = null;
+      if (panRef.current) panRef.current = null;
+    };
+
+    // Wheel — ctrl/meta = zoom-to-cursor (also catches macOS pinch which
+    // delivers a synthesized ctrlKey wheel event). Otherwise = pan by delta
+    // (the natural mapping for trackpad two-finger swipe and mouse wheel).
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = wrap.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const v = viewRef.current;
+      if (e.ctrlKey || e.metaKey) {
+        const zoom = Math.exp(-e.deltaY * 0.01);
+        const newScale = Math.max(0.2, Math.min(3, v.scale * zoom));
+        const k = newScale / v.scale;
+        setView({
+          tx: cx - (cx - v.tx) * k,
+          ty: cy - (cy - v.ty) * k,
+          scale: newScale,
+        });
+      } else {
+        setView({
+          tx: v.tx - e.deltaX,
+          ty: v.ty - e.deltaY,
+          scale: v.scale,
+        });
+      }
+    };
+
+    wrap.addEventListener("pointerdown", onDown);
+    wrap.addEventListener("pointermove", onMove);
+    wrap.addEventListener("pointerup", onUp);
+    wrap.addEventListener("pointercancel", onUp);
+    wrap.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      wrap.removeEventListener("pointerdown", onDown);
+      wrap.removeEventListener("pointermove", onMove);
+      wrap.removeEventListener("pointerup", onUp);
+      wrap.removeEventListener("pointercancel", onUp);
+      wrap.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
+  function fitToContent() {
+    if (!simNodes || visibleNodeIds.size === 0) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const id of visibleNodeIds) {
+      const n = simNodes.get(id);
+      if (!n) continue;
+      const r = radiusFor(n.kind) + 40; // padding for label
+      if (n.x - r < minX) minX = n.x - r;
+      if (n.y - r < minY) minY = n.y - r;
+      if (n.x + r > maxX) maxX = n.x + r;
+      if (n.y + r > maxY) maxY = n.y + r;
+    }
+    if (!isFinite(minX)) return;
+    const bboxW = Math.max(1, maxX - minX);
+    const bboxH = Math.max(1, maxY - minY);
+    const scale = Math.max(0.2, Math.min(3, Math.min(size.w / bboxW, size.h / bboxH) * 0.9));
+    const tx = size.w / 2 - ((minX + maxX) / 2) * scale;
+    const ty = size.h / 2 - ((minY + maxY) / 2) * scale;
+    setView({ tx, ty, scale });
+  }
+
+  function resetView() {
+    setView({ tx: 0, ty: 0, scale: 1 });
+  }
 
   // ---- Render -------------------------------------------------------------
 
@@ -647,13 +857,24 @@ export function GraphView({ dept }: { dept: string | null }) {
     .filter((n): n is NodeState => n != null);
 
   return (
-    <div ref={wrapRef} style={{ flex: 1, position: "relative", minHeight: 0, overflow: "hidden" }}>
+    <div
+      ref={wrapRef}
+      style={{
+        flex: 1,
+        position: "relative",
+        minHeight: 0,
+        overflow: "hidden",
+        cursor: spaceHeld ? "grab" : "default",
+        touchAction: "none",
+      }}
+    >
       <div
         style={{
           position: "absolute",
           inset: 0,
           backgroundImage: "radial-gradient(circle, var(--grid-dot) 1px, transparent 1px)",
-          backgroundSize: "24px 24px",
+          backgroundSize: `${24 * view.scale}px ${24 * view.scale}px`,
+          backgroundPosition: `${view.tx}px ${view.ty}px`,
         }}
       />
 
@@ -661,7 +882,11 @@ export function GraphView({ dept }: { dept: string | null }) {
         width={size.w}
         height={size.h}
         style={{ position: "absolute", inset: 0 }}
-        onClick={() => setSelectedUri(null)}
+        onClick={(e) => {
+          // Only clear selection on a clean canvas click — not when the click
+          // is the tail end of a pan gesture (panRef would have been set).
+          if (e.target === e.currentTarget) setSelectedUri(null);
+        }}
       >
         <defs>
           {distinctEdgeTypes.map((type) => (
@@ -680,6 +905,9 @@ export function GraphView({ dept }: { dept: string | null }) {
           ))}
         </defs>
 
+        {/* Viewport transform — nodes/edges live in world space; this group
+            maps world → screen via pan (tx,ty) + zoom (scale). */}
+        <g transform={`translate(${view.tx} ${view.ty}) scale(${view.scale})`}>
         {/* Containment edges (parent → child) — soft dotted gray */}
         <g>
           {visibleContainsEdges.map((e, i) => {
@@ -842,6 +1070,7 @@ export function GraphView({ dept }: { dept: string | null }) {
             );
           })}
         </g>
+        </g>
       </svg>
 
       {/* Toolbar (top-right) */}
@@ -885,6 +1114,44 @@ export function GraphView({ dept }: { dept: string | null }) {
         >
           Collapse all
         </button>
+        <span style={{ color: "var(--text-5)" }}>·</span>
+        <button
+          className="cv-btn cv-btn-ghost"
+          style={{ fontSize: 11, padding: "2px 7px" }}
+          onClick={fitToContent}
+          title="Frame all visible nodes"
+        >
+          Fit
+        </button>
+        <button
+          className="cv-btn cv-btn-ghost"
+          style={{ fontSize: 11, padding: "2px 7px" }}
+          onClick={resetView}
+          title="Reset pan and zoom"
+          disabled={view.tx === 0 && view.ty === 0 && view.scale === 1}
+        >
+          Reset
+        </button>
+      </div>
+
+      {/* Pan/zoom hint (bottom-right) */}
+      <div
+        style={{
+          position: "absolute",
+          right: 16,
+          bottom: 16,
+          padding: "4px 8px",
+          background: "var(--legend-bg)",
+          backdropFilter: "blur(6px)",
+          border: "1px solid var(--border)",
+          borderRadius: 4,
+          fontFamily: "var(--font-mono)",
+          fontSize: 10,
+          color: "var(--text-4)",
+          pointerEvents: "none",
+        }}
+      >
+        space-drag pan · ⌘-wheel zoom · pinch
       </div>
 
       {/* Edge legend (bottom-left) */}
