@@ -85,6 +85,17 @@ export default function UploadsPage() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const isDemo = !!org.isDemo;
+  const isPersonal = org.workspace_type === "personal";
+  // Vocabulary pivot — internal data shape (URI segments, the `dept` variable,
+  // routing) is unchanged; only user-facing copy differs.
+  const unitLabel = isPersonal ? "Space" : "Department";
+  const unitLower = isPersonal ? "space" : "department";
+  const unitExamples = isPersonal
+    ? "e.g. inbox, notes, drafts, projects, reading"
+    : "e.g. engineering, sales, legal";
+  const folderExamples = isPersonal
+    ? "e.g. 2026-launch, draft-pitches"
+    : "e.g. q4-board, contracts/2026";
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Existing depts and folders, derived from artifact URIs.
@@ -256,15 +267,15 @@ export default function UploadsPage() {
                     <span style={{ color: "var(--text-1)", fontWeight: 500 }}>{sampleSlug}</span>
                   </>
                 ) : (
-                  <span style={{ color: "var(--text-4)" }}>pick a department to begin</span>
+                  <span style={{ color: "var(--text-4)" }}>pick a {unitLower} to begin</span>
                 )}
               </span>
             </div>
 
             <div className="cv-dest-grid">
-              {/* Department picker */}
+              {/* Destination unit picker (Department in orgs, Space in personal vaults) */}
               <div>
-                <div className="cv-dest-field-label">Department</div>
+                <div className="cv-dest-field-label">{unitLabel}</div>
                 {deptMode === "select" && depts.length > 0 ? (
                   <select
                     className="cv-input"
@@ -280,20 +291,20 @@ export default function UploadsPage() {
                     disabled={isDemo}
                   >
                     <option value="" disabled>
-                      Choose a department…
+                      Choose a {unitLower}…
                     </option>
                     {depts.map((d) => (
                       <option key={d} value={d}>
                         {deptLabel(d)} ({d})
                       </option>
                     ))}
-                    <option value={NEW_SENTINEL}>+ New department…</option>
+                    <option value={NEW_SENTINEL}>+ New {unitLower}…</option>
                   </select>
                 ) : (
                   <div style={{ display: "flex", gap: 6 }}>
                     <input
                       className="cv-input"
-                      placeholder="e.g. engineering, sales, legal"
+                      placeholder={unitExamples}
                       value={dept}
                       onChange={(e) => setDept(e.target.value)}
                       disabled={isDemo}
@@ -338,7 +349,7 @@ export default function UploadsPage() {
                     }}
                     disabled={isDemo || !cleanDept}
                   >
-                    <option value="">(top level of {cleanDept || "department"})</option>
+                    <option value="">(top level of {cleanDept || unitLower})</option>
                     {availableFolders.map((f) => (
                       <option key={f} value={f}>
                         {f}
@@ -350,7 +361,7 @@ export default function UploadsPage() {
                   <div style={{ display: "flex", gap: 6 }}>
                     <input
                       className="cv-input"
-                      placeholder="e.g. q4-board, contracts/2026"
+                      placeholder={folderExamples}
                       value={folder}
                       onChange={(e) => setFolder(e.target.value)}
                       disabled={isDemo || !cleanDept}
@@ -399,7 +410,7 @@ export default function UploadsPage() {
               </svg>
             </div>
             <div className="cv-drop-title">
-              {canUpload ? "Drop files to ingest" : "Pick a department first"}
+              {canUpload ? "Drop files to ingest" : `Pick a ${unitLower} first`}
             </div>
             <div className="cv-drop-sub">
               Any file type. Each becomes a content-addressed artifact with provenance and an editable URI.
