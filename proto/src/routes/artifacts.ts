@@ -8,13 +8,24 @@ import type { ChangeEvent } from "../types.js";
 import { uriBelongsToOrg } from "../middleware/org.js";
 import { extractText, isExtractable } from "../extract.js";
 import { extractMetadata } from "../extract_metadata.js";
+import {
+  badRequest,
+  conflict,
+  errorResponse,
+  forbidden,
+  notFound,
+  notImplemented,
+  preconditionFailed,
+} from "../lib/errors.js";
 
 function rejectIfWrongOrg(req: any, res: any, ...uris: string[]): boolean {
   for (const uri of uris) {
     if (!uriBelongsToOrg(uri, req.org.id)) {
-      res.status(400).json({
-        error: "uri_org_mismatch",
-        reason: `uri must start with ctx://${req.org.id}/ — got ${uri}`,
+      errorResponse(res, {
+        code: "uri_org_mismatch",
+        message: `uri must start with ctx://${req.org.id}/ — got ${uri}`,
+        status: 400,
+        context: { org_id: req.org.id, uri },
       });
       return true;
     }
@@ -34,15 +45,15 @@ export function artifactsRouter(opts: {
     const actorId = requireActor(req);
     const { uri, name, content_type, content, content_b64, summary } = req.body ?? {};
     if (!uri || !name || !content_type || (content == null && content_b64 == null)) {
-      return res.status(400).json({ error: "bad_request", reason: "uri, name, content_type, and content (or content_b64) required" });
+      return badRequest(res, "uri, name, content_type, and content (or content_b64) required");
     }
     if (rejectIfWrongOrg(req, res, uri)) return;
 
     const decision = can({ db }, actorId, uri, "write");
-    if (!decision.allowed) return res.status(403).json({ error: "forbidden", reason: decision.reason });
+    if (!decision.allowed) return forbidden(res, decision.reason);
 
     const existing = db.prepare("SELECT uri FROM artifacts WHERE uri = ?").get(uri);
-    if (existing) return res.status(409).json({ error: "conflict", reason: "artifact already exists" });
+    if (existing) return conflict(res, "artifact already exists", { uri });
 
     const isBinaryUpload = content_b64 != null;
     const blobInput: Buffer | string = isBinaryUpload ? Buffer.from(String(content_b64), "base64") : content;
@@ -130,16 +141,16 @@ export function artifactsRouter(opts: {
     const actorId = requireActor(req);
     const uri = String(req.query.uri ?? "");
     const versionQ = req.query.version ? Number(req.query.version) : null;
-    if (!uri) return res.status(400).json({ error: "bad_request", reason: "uri required" });
+    if (!uri) return badRequest(res, "uri required");
     if (rejectIfWrongOrg(req, res, uri)) return;
 
     const decision = can({ db }, actorId, uri, "read");
-    if (!decision.allowed) return res.status(403).json({ error: "forbidden", reason: decision.reason });
+    if (!decision.allowed) return forbidden(res, decision.reason);
 
     const art = db.prepare("SELECT * FROM artifacts WHERE uri = ?").get(uri) as
       | { uri: string; name: string; content_type: string; head_version: number; created_at: string; deleted_at: string | null }
       | undefined;
-    if (!art) return res.status(404).json({ error: "not_found" });
+    if (!art) return notFound(res);
 
     const v = versionQ ?? art.head_version;
     const ver = db
@@ -159,7 +170,7 @@ export function artifactsRouter(opts: {
           doc_kind: string | null;
         }
       | undefined;
-    if (!ver) return res.status(404).json({ error: "not_found", reason: "version" });
+    if (!ver) return notFound(res, "version", { uri, version: v });
 
     // Prefer the extracted text when available. For pre-V3 artifacts whose
     // text_extract is null but whose content_type is supported, lazily run
@@ -247,18 +258,18 @@ export function artifactsRouter(opts: {
     const actorId = requireActor(req);
     const uri = String(req.query.uri ?? "");
     const { content, summary } = req.body ?? {};
-    if (!uri) return res.status(400).json({ error: "bad_request", reason: "uri required" });
-    if (content == null) return res.status(400).json({ error: "bad_request", reason: "content required" });
+    if (!uri) return badRequest(res, "uri required");
+    if (content == null) return badRequest(res, "content required");
     if (rejectIfWrongOrg(req, res, uri)) return;
 
     const decision = can({ db }, actorId, uri, "write");
-    if (!decision.allowed) return res.status(403).json({ error: "forbidden", reason: decision.reason });
+    if (!decision.allowed) return forbidden(res, decision.reason);
 
     const art = db.prepare("SELECT * FROM artifacts WHERE uri = ?").get(uri) as
       | { uri: string; name: string; content_type: string; head_version: number; deleted_at: string | null }
       | undefined;
-    if (!art) return res.status(404).json({ error: "not_found" });
-    if (art.deleted_at) return res.status(409).json({ error: "conflict", reason: "artifact soft-deleted" });
+    if (!art) return notFound(res);
+    if (art.deleted_at) return conflict(res, "artifact soft-deleted", { uri });
 
     // Optimistic concurrency: If-Match: <head_version>. Lets two agents
     // editing the same artifact avoid last-writer-wins. Without If-Match,
@@ -269,17 +280,14 @@ export function artifactsRouter(opts: {
     if (ifMatch !== undefined) {
       const expected = Number(ifMatch);
       if (!Number.isInteger(expected) || expected < 1) {
-        return res.status(400).json({
-          error: "bad_request",
-          reason: "If-Match must be a positive integer (the head_version you read)",
-        });
+        return badRequest(res, "If-Match must be a positive integer (the head_version you read)");
       }
       if (expected !== art.head_version) {
-        return res.status(412).json({
-          error: "precondition_failed",
-          reason: `If-Match ${expected} did not match current head_version ${art.head_version} — refetch and retry`,
-          context: { head_version: art.head_version },
-        });
+        return preconditionFailed(
+          res,
+          `If-Match ${expected} did not match current head_version ${art.head_version} — refetch and retry`,
+          { head_version: art.head_version },
+        );
       }
     }
 
@@ -685,7 +693,7 @@ export function artifactsRouter(opts: {
     res.json({ from_uri, to_uri, version: src.head_version, moved_at: nowIso });
   });
 
-  r.get("/diff", (_req, res) => res.status(501).json({ error: "not_implemented" }));
+  r.get("/diff", (_req, res) => notImplemented(res));
 
   return r;
 }
