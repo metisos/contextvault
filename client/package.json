@@ -35,6 +35,7 @@
   ],
   "scripts": {
     "build": "tsup",
+    "prepare": "npm run build",
     "dev:sdk": "tsx src/sdk/index.ts",
     "dev:cli": "tsx src/cli/index.ts",
     "typecheck": "tsc --noEmit"

@@ -1,10 +1,18 @@
 "use client";
 
-// Browser-side daemon client. Hits /api/cv/* routes on this Next.js server,
-// which proxy to the daemon at DAEMON_URL with the user's bearer token and
-// org_id. Never talks to localhost:7777 directly.
+// Browser-side daemon client. Two transport paths under one set of exports:
+//
+//   1. Daemon routes (`/api/cv/*`) — routed through the typed CVClient SDK
+//      from `contextvault-client`. Single source of truth for wire shapes;
+//      bug fixes like cv_push upsert auto-apply here.
+//   2. Next.js admin/auth routes (`/api/orgs`, `/api/orgs/{id}/members`, …)
+//      — plain fetch against the local Next.js server (no daemon hop).
+//
+// ApiError preserves its old shape so existing `instanceof ApiError`
+// branches and the `error.status` / `error.code` reads keep working.
 
 import { auth } from "@/lib/firebase";
+import { CVClient, CVError } from "contextvault-client";
 import type {
   ApiKey,
   ApiKeyGrant,
@@ -25,30 +33,37 @@ async function getToken(): Promise<string> {
   return auth.currentUser.getIdToken();
 }
 
-async function call<T>(
-  method: string,
-  path: string,
-  init: { orgId?: string; body?: unknown; signal?: AbortSignal } = {},
-): Promise<T> {
+/** Build a fresh CVClient with the current Firebase ID token. Construction
+ *  is cheap; we rebuild per call so token refresh is automatic. */
+async function getSdkClient(orgId?: string): Promise<CVClient> {
   const token = await getToken();
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-  };
-  if (init.orgId) headers["X-Org-Id"] = init.orgId;
-  if (init.body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(`/api/cv${path}`, {
-    method,
-    headers,
-    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-    signal: init.signal,
+  return new CVClient({
+    baseUrl: "/api/cv",
+    token,
+    workspaceId: orgId,
   });
-  if (!res.ok) {
-    let detail: unknown;
-    try { detail = await res.json(); } catch { /* ignore */ }
-    const err = new ApiError(res.status, (detail as { error?: string })?.error || `http_${res.status}`, detail);
-    throw err;
+}
+
+/** Translate a CVError thrown by the SDK into the ApiError shape consumer
+ *  code already catches. */
+function translateError(e: unknown): ApiError {
+  if (e instanceof CVError) {
+    return new ApiError(e.status, e.code, e.response ?? e.reason);
   }
-  return res.json() as Promise<T>;
+  if (e instanceof Error) {
+    return new ApiError(0, "transport_error", e.message);
+  }
+  return new ApiError(0, "unknown_error", String(e));
+}
+
+/** Wrap an SDK call so it throws ApiError instead of CVError. Used by every
+ *  daemon-backed export below. */
+async function runSdk<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    throw translateError(e);
+  }
 }
 
 export class ApiError extends Error {
@@ -102,60 +117,61 @@ async function fetchSelf<T>(
   return res.json() as Promise<T>;
 }
 
-// ---- Daemon-backed endpoints ----
+// ---- Daemon-backed endpoints (via CVClient) ----
+
 export const artifacts = {
-  list: (orgId: string, opts: { domain?: string; limit?: number } = {}) => {
-    const qs = new URLSearchParams();
-    if (opts.domain) qs.set("domain", opts.domain);
-    if (opts.limit) qs.set("limit", String(opts.limit));
-    const q = qs.toString();
-    return call<{ artifacts: Artifact[] }>("GET", `/artifacts/list${q ? `?${q}` : ""}`, { orgId });
-  },
-  get: (orgId: string, uri: string, version?: number) => {
-    const qs = new URLSearchParams({ uri });
-    if (version != null) qs.set("version", String(version));
-    return call<{
-      artifact: Artifact;
-      version: Version;
-      content: string;
-      // True when content_type is binary (.docx/.pdf) and `content` is the
-      // server-side extracted text rather than the raw blob.
-      extracted: boolean;
-    }>("GET", `/artifacts?${qs.toString()}`, { orgId });
-  },
+  list: (orgId: string, opts: { domain?: string; limit?: number } = {}) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const list = await sdk.artifacts.list({ domain: opts.domain, limit: opts.limit });
+      return { artifacts: list as unknown as Artifact[] };
+    }),
+  get: (orgId: string, uri: string, version?: number) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.artifacts.get(uri, { version });
+      return r as unknown as {
+        artifact: Artifact;
+        version: Version;
+        content: string;
+        extracted: boolean;
+      };
+    }),
   create: (
     orgId: string,
     body: { uri: string; name: string; content_type: string; content?: string; content_b64?: string; summary?: string },
-  ) => call<{ artifact: Artifact; version: number }>("POST", `/artifacts`, { orgId, body }),
+  ) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.artifacts.create(body);
+      return { artifact: r.artifact as unknown as Artifact, version: r.version };
+    }),
   update: (orgId: string, uri: string, body: { content: string; summary?: string }) =>
-    call<{ uri: string; version: number; previous_version: number }>(
-      "PUT",
-      `/artifacts?${new URLSearchParams({ uri }).toString()}`,
-      { orgId, body },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      return sdk.artifacts.update(uri, body);
+    }),
   remove: (orgId: string, uri: string) =>
-    call<{ uri: string; deleted_at: string }>(
-      "DELETE",
-      `/artifacts?${new URLSearchParams({ uri }).toString()}`,
-      { orgId },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      return sdk.artifacts.remove(uri);
+    }),
   move: (orgId: string, from_uri: string, to_uri: string) =>
-    call<{ from_uri: string; to_uri: string; version: number; moved_at: string }>(
-      "POST",
-      `/artifacts/move`,
-      { orgId, body: { from_uri, to_uri } },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      return sdk.artifacts.move(from_uri, to_uri);
+    }),
   history: (orgId: string, uri: string) =>
-    call<{ uri: string; versions: Version[] }>(
-      "GET",
-      `/artifacts/history?${new URLSearchParams({ uri }).toString()}`,
-      { orgId },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.artifacts.history(uri);
+      return { uri: r.uri, versions: r.versions as unknown as Version[] };
+    }),
   // Returns a Blob URL the browser can use directly in <img>, <embed>, etc.
-  // Caller must URL.revokeObjectURL() when done. The returned URL points at
-  // an in-memory blob, so the bytes are downloaded once and cached locally.
+  // Caller must URL.revokeObjectURL() when done. Bypasses the SDK because
+  // we want the raw Blob (not parsed JSON).
   blobUrl: async (orgId: string, uri: string): Promise<{ url: string; contentType: string; size: number }> => {
-    const token = await (await import("@/lib/firebase")).auth!.currentUser!.getIdToken();
+    const token = await getToken();
     const qs = new URLSearchParams({ uri });
     const res = await fetch(`/api/cv/artifacts/blob?${qs.toString()}`, {
       headers: { Authorization: `Bearer ${token}`, "X-Org-Id": orgId },
@@ -175,54 +191,51 @@ export const artifacts = {
 };
 
 export const edges = {
-  all: (orgId: string, opts: { limit?: number; cursor?: number } = {}) => {
-    const qs = new URLSearchParams();
-    if (opts.limit) qs.set("limit", String(opts.limit));
-    if (opts.cursor != null) qs.set("cursor", String(opts.cursor));
-    const q = qs.toString();
-    return call<{ edges: Edge[]; next_cursor: number | null }>(
-      "GET",
-      `/edges/all${q ? `?${q}` : ""}`,
-      { orgId },
-    );
-  },
-  forSource: (orgId: string, source: string, type?: string) => {
-    const qs = new URLSearchParams({ source });
-    if (type) qs.set("type", type);
-    return call<{ edges: Edge[] }>("GET", `/edges?${qs.toString()}`, { orgId });
-  },
-  forTarget: (orgId: string, target: string, type?: string) => {
-    const qs = new URLSearchParams({ target });
-    if (type) qs.set("type", type);
-    return call<{ edges: Edge[] }>("GET", `/edges?${qs.toString()}`, { orgId });
-  },
+  all: (orgId: string, opts: { limit?: number; cursor?: number } = {}) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.edges.listAll(opts);
+      return { edges: r.edges as unknown as Edge[], next_cursor: r.next_cursor };
+    }),
+  forSource: (orgId: string, source: string, type?: string) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const list = await sdk.edges.query({ source, type });
+      return { edges: list as unknown as Edge[] };
+    }),
+  forTarget: (orgId: string, target: string, type?: string) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const list = await sdk.edges.query({ target, type });
+      return { edges: list as unknown as Edge[] };
+    }),
   create: (orgId: string, body: { source_uri: string; target_uri: string; edge_type: string; summary?: string }) =>
-    call<{ edge: Edge }>("POST", `/edges`, { orgId, body }),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.edges.create(body);
+      return { edge: r.edge as unknown as Edge };
+    }),
   remove: (orgId: string, source: string, target: string, type: string) =>
-    call<{ removed: boolean }>(
-      "DELETE",
-      `/edges?${new URLSearchParams({ source, target, type }).toString()}`,
-      { orgId },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.edges.remove(source, target, type);
+      return { removed: r.removed };
+    }),
 };
 
 export const provenance = {
-  list: (orgId: string, opts: { limit?: number } = {}) => {
-    const qs = new URLSearchParams();
-    if (opts.limit) qs.set("limit", String(opts.limit));
-    const q = qs.toString();
-    return call<{ provenance: ProvenanceRow[] }>(
-      "GET",
-      `/provenance${q ? `?${q}` : ""}`,
-      { orgId },
-    );
-  },
+  list: (orgId: string, opts: { limit?: number } = {}) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const rows = await sdk.provenance.query({ limit: opts.limit });
+      return { provenance: rows as unknown as ProvenanceRow[] };
+    }),
   forUri: (orgId: string, uri: string) =>
-    call<{ provenance: ProvenanceRow[] }>(
-      "GET",
-      `/provenance?${new URLSearchParams({ uri }).toString()}`,
-      { orgId },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const rows = await sdk.provenance.forUri(uri);
+      return { provenance: rows as unknown as ProvenanceRow[] };
+    }),
 };
 
 export interface ChatMessage {
@@ -249,7 +262,10 @@ export interface ChatReply {
 
 export const chat = {
   send: (orgId: string, messages: Array<{ role: "user" | "assistant"; content: string }>) =>
-    call<ChatReply>("POST", `/chat`, { orgId, body: { messages } }),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      return sdk.chat.send(messages) as unknown as Promise<ChatReply>;
+    }),
   history: {
     get: (orgId: string) =>
       fetchSelf<{ messages: ChatMessage[] }>(`/api/chat/history?org_id=${encodeURIComponent(orgId)}`),
@@ -277,29 +293,32 @@ export interface FolderMetadata {
 
 export const folders = {
   list: (orgId: string) =>
-    call<{ folders: FolderMetadata[] }>("GET", `/folders/metadata`, { orgId }),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const list = await sdk.folders.list();
+      return { folders: list as unknown as FolderMetadata[] };
+    }),
   get: (orgId: string, path: string) =>
-    call<{ folder: FolderMetadata }>(
-      "GET",
-      `/folders/metadata/${encodeURIComponent(path)}`,
-      { orgId },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const folder = await sdk.folders.get(path);
+      return { folder: folder as unknown as FolderMetadata };
+    }),
   upsert: (
     orgId: string,
     path: string,
     body: { description?: string; owner_actor?: string | null },
   ) =>
-    call<{ folder: FolderMetadata }>(
-      "PUT",
-      `/folders/metadata/${encodeURIComponent(path)}`,
-      { orgId, body },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const folder = await sdk.folders.upsert(path, body);
+      return { folder: folder as unknown as FolderMetadata };
+    }),
   remove: (orgId: string, path: string) =>
-    call<{ ok: boolean; removed_path: string }>(
-      "DELETE",
-      `/folders/metadata/${encodeURIComponent(path)}`,
-      { orgId },
-    ),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      return sdk.folders.remove(path);
+    }),
 };
 
 // Hierarchical catalog (workspace → dept → folder)
@@ -323,32 +342,44 @@ export interface CatalogArtifactCard {
 
 export const catalog = {
   workspace: (orgId: string) =>
-    call<{
-      org_id: string;
-      generated_at: string;
-      workspace: { name: string; description?: string };
-      artifact_count: number;
-      edge_count: number;
-      departments: Array<{ name: string; description?: string; artifact_count: number; folder_count: number }>;
-    }>("GET", `/catalog`, { orgId }),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.catalog.workspace();
+      return r as unknown as {
+        org_id: string;
+        generated_at: string;
+        workspace: { name: string; description?: string };
+        artifact_count: number;
+        edge_count: number;
+        departments: Array<{ name: string; description?: string; artifact_count: number; folder_count: number }>;
+      };
+    }),
   dept: (orgId: string, dept: string) =>
-    call<{
-      org_id: string;
-      dept: string;
-      generated_at: string;
-      metadata: { description?: string; owner_actor?: string; artifact_count: number; folder_count: number };
-      folders: Array<{ path: string; name: string; description?: string; artifact_count: number; subfolder_count: number }>;
-      artifacts: CatalogArtifactCard[];
-    }>("GET", `/catalog/dept/${encodeURIComponent(dept)}`, { orgId }),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.catalog.dept(dept);
+      return r as unknown as {
+        org_id: string;
+        dept: string;
+        generated_at: string;
+        metadata: { description?: string; owner_actor?: string; artifact_count: number; folder_count: number };
+        folders: Array<{ path: string; name: string; description?: string; artifact_count: number; subfolder_count: number }>;
+        artifacts: CatalogArtifactCard[];
+      };
+    }),
   folder: (orgId: string, path: string) =>
-    call<{
-      org_id: string;
-      folder_path: string;
-      generated_at: string;
-      metadata: { description?: string; owner_actor?: string; artifact_count: number; direct_artifact_count: number };
-      subfolders: Array<{ path: string; name: string; description?: string; artifact_count: number }>;
-      artifacts: CatalogArtifactCard[];
-    }>("GET", `/catalog/folder/${path.split("/").map(encodeURIComponent).join("/")}`, { orgId }),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const r = await sdk.catalog.folder(path);
+      return r as unknown as {
+        org_id: string;
+        folder_path: string;
+        generated_at: string;
+        metadata: { description?: string; owner_actor?: string; artifact_count: number; direct_artifact_count: number };
+        subfolders: Array<{ path: string; name: string; description?: string; artifact_count: number }>;
+        artifacts: CatalogArtifactCard[];
+      };
+    }),
 };
 
 // Permissions (the daemon's /permissions route is auth-only, NOT org-scoped, so
@@ -363,12 +394,16 @@ export interface EffectiveAccess {
 }
 
 export const permissions = {
-  list: (orgId: string, opts: { actor_id?: string; pattern_prefix?: string } = {}) => {
-    const qs = new URLSearchParams({ org_id: orgId });
-    if (opts.actor_id) qs.set("actor_id", opts.actor_id);
-    if (opts.pattern_prefix) qs.set("pattern_prefix", opts.pattern_prefix);
-    return call<{ grants: Grant[] }>("GET", `/permissions?${qs.toString()}`);
-  },
+  list: (orgId: string, opts: { actor_id?: string; pattern_prefix?: string } = {}) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const grants = await sdk.permissions.list({
+        org_id: orgId,
+        actor_id: opts.actor_id,
+        pattern_prefix: opts.pattern_prefix,
+      });
+      return { grants: grants as unknown as Grant[] };
+    }),
   create: (
     orgId: string,
     body: {
@@ -378,32 +413,57 @@ export const permissions = {
       operations: string[];
     },
   ) =>
-    call<{ grant_id: number }>("POST", `/permissions`, {
-      body: { ...body, org_id: orgId },
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const ops = body.operations as Array<"read" | "write">;
+      return sdk.permissions.create({
+        artifact_pattern: body.artifact_pattern,
+        operations: ops,
+        actor_id: body.actor_id ?? undefined,
+        agent_class: body.agent_class ?? undefined,
+        org_id: orgId,
+      });
     }),
   remove: (id: number) =>
-    call<{ ok: boolean; removed_id: number }>("DELETE", `/permissions/${encodeURIComponent(String(id))}`),
-  effective: (orgId: string, actorId: string, op: "read" | "write" = "read") => {
-    const qs = new URLSearchParams({ org_id: orgId, actor_id: actorId, op });
-    return call<EffectiveAccess>("GET", `/permissions/effective?${qs.toString()}`);
-  },
-  explain: (actorId: string, uri: string, op: string) => {
-    const qs = new URLSearchParams({ actor_id: actorId, uri, op });
-    return call<{ allowed: boolean; reason: string; grant_id: number | null }>(
-      "GET",
-      `/permissions/explain?${qs.toString()}`,
-    );
-  },
+    runSdk(async () => {
+      const sdk = await getSdkClient();
+      return sdk.permissions.revoke(id);
+    }),
+  effective: (orgId: string, actorId: string, op: "read" | "write" = "read") =>
+    runSdk(async () => {
+      const sdk = await getSdkClient();
+      return sdk.permissions.effective({ actor_id: actorId, org_id: orgId, op }) as unknown as Promise<EffectiveAccess>;
+    }),
+  explain: (actorId: string, uri: string, op: string) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient();
+      return sdk.permissions.explain({ actor_id: actorId, uri, op: op as "read" | "write" });
+    }),
 };
 
 export const workers = {
-  list: (orgId: string) => call<{ workers: Worker[] }>("GET", `/workers`, { orgId }),
+  list: (orgId: string) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const list = await sdk.workers.list();
+      return { workers: list as unknown as Worker[] };
+    }),
   operators: (orgId: string) =>
-    call<{ operators: Worker[] }>("GET", `/operators`, { orgId }),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const list = await sdk.workers.operators();
+      return { operators: list as unknown as Worker[] };
+    }),
   agents: (orgId: string) =>
-    call<{
-      agents: Array<Worker & { invocations_24h: number; ok_24h: number; avg_latency_ms: number | null }>;
-    }>("GET", `/agents`, { orgId }),
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      const list = await sdk.workers.agents();
+      return {
+        agents: list as unknown as Array<
+          Worker & { invocations_24h: number; ok_24h: number; avg_latency_ms: number | null }
+        >,
+      };
+    }),
 };
 
 // ---- Members (Next.js routes; Firestore-backed) ----
