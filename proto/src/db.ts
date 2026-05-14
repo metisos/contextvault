@@ -12,7 +12,31 @@ export function openDb(path: string): Database.Database {
   migrateToV3(db);
   migrateToV4(db);
   migrateToV5(db);
+  migrateToV6(db);
   return db;
+}
+
+// V6: idempotency_keys — caches the response of a write request keyed on
+// (actor_id, key) for 24h. Lets agents safely retry a POST/PUT/DELETE
+// without creating duplicates when their original response was lost in
+// transit. See proto/src/middleware/idempotency.ts.
+function migrateToV6(db: Database.Database): void {
+  const v = db.pragma("user_version", { simple: true }) as number;
+  if (v >= 6) return;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      actor_id        TEXT NOT NULL,
+      key             TEXT NOT NULL,
+      method          TEXT NOT NULL,
+      path            TEXT NOT NULL,
+      response_status INTEGER NOT NULL,
+      response_body   TEXT NOT NULL,
+      created_at      TEXT NOT NULL,
+      PRIMARY KEY (actor_id, key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_idempotency_created ON idempotency_keys(created_at);
+    PRAGMA user_version = 6;
+  `);
 }
 
 // V5: FTS5 virtual table over artifact name + headline + first_paragraph +

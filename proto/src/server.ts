@@ -6,6 +6,7 @@ import type { AuthProvider } from "./auth/types.js";
 import type { OrgProvider } from "./org/types.js";
 import { authMiddleware } from "./middleware/auth.js";
 import { orgMiddleware } from "./middleware/org.js";
+import { idempotencyMiddleware, startIdempotencySweeper } from "./middleware/idempotency.js";
 import { artifactsRouter } from "./routes/artifacts.js";
 import { actorsRouter } from "./routes/actors.js";
 import { permissionsRouter } from "./routes/permissions.js";
@@ -66,22 +67,27 @@ export function makeServer(opts: {
     defaultOrgId: opts.orgConfig?.defaultOrgId,
     demoCuratorUid: opts.orgConfig?.demoCuratorUid,
   });
+  const idempotency = idempotencyMiddleware({ db: opts.db });
+  startIdempotencySweeper(opts.db);
 
   // Org-scoped: every request operates inside a single org's URI namespace.
-  app.use("/artifacts", auth, org, artifactsRouter(opts));
-  app.use("/edges", auth, org, edgesRouter(opts));
+  // idempotency middleware sits after auth+org so it has req.auth.uid for
+  // keying the cache; it's a no-op on GET and on requests without an
+  // Idempotency-Key header, so safe to mount everywhere.
+  app.use("/artifacts", auth, org, idempotency, artifactsRouter(opts));
+  app.use("/edges", auth, org, idempotency, edgesRouter(opts));
   app.use("/subscriptions", auth, org, subscriptionsRouter(opts));
   app.use("/provenance", auth, org, provenanceRouter(opts));
   app.use("/chat", auth, org, chatRouter({ db: opts.db, blobs: opts.blobs, bus: opts.bus }));
-  app.use("/folders", auth, org, foldersRouter({ db: opts.db, bus: opts.bus }));
+  app.use("/folders", auth, org, idempotency, foldersRouter({ db: opts.db, bus: opts.bus }));
 
   const catalogCache = new CatalogCache();
   app.use("/catalog", auth, org, catalogRouter({ db: opts.db, bus: opts.bus, cache: catalogCache }));
   app.use("/search", auth, org, searchRouter({ db: opts.db }));
 
   // Global / admin: not scoped to a single org. Auth-only.
-  app.use("/actors", auth, actorsRouter(opts));
-  app.use("/permissions", auth, permissionsRouter(opts));
+  app.use("/actors", auth, idempotency, actorsRouter(opts));
+  app.use("/permissions", auth, idempotency, permissionsRouter(opts));
   // Workers (humans + agents + operators) are global; mounted at root so
   // GET /operators, GET /agents, GET /workers match exactly per the dashboard plan.
   app.use("/", auth, workersRouter(opts));
