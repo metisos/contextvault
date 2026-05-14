@@ -19,6 +19,7 @@ import { catalogRouter } from "./routes/catalog.js";
 import { searchRouter } from "./routes/search.js";
 import { CatalogCache } from "./catalog.js";
 import { UI_HTML } from "./ui.js";
+import { getOpenApiSpec } from "contextvault-client/openapi";
 
 export interface ServerUIConfig {
   label?: string;
@@ -46,6 +47,17 @@ export function makeServer(opts: {
   app.use(express.json({ limit: "16mb" }));
 
   app.get("/health", (_req, res) => res.json({ ok: true, version: "0.1.0", spec: "ctx-v0.3-draft" }));
+
+  // OpenAPI 3.1 spec — derived at boot from the same Zod schemas the
+  // contextvault-client SDK uses. Single source of truth for the wire
+  // contract; clients in any language can codegen against it.
+  const openApiSpec = getOpenApiSpec({
+    servers: [
+      { url: "https://contextvault.metisos.co/api/cv", description: "Production (via Next.js proxy)" },
+      { url: `http://localhost:${opts.ui?.port ?? 7787}`, description: "Local daemon" },
+    ],
+  });
+  app.get("/openapi.json", (_req, res) => res.json(openApiSpec));
 
   const auth = authMiddleware({ provider: opts.auth, db: opts.db });
   const org = orgMiddleware({

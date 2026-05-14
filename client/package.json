@@ -1,6 +1,6 @@
 {
   "name": "contextvault-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Typed SDK + CLI for Context Vault — talk to the daemon at contextvault.metisos.co from Node, browsers, agents, or the terminal.",
   "license": "Apache-2.0",
   "homepage": "https://contextvault.metisos.co",
@@ -24,6 +24,10 @@
     "./errors": {
       "types": "./dist/sdk/errors.d.ts",
       "import": "./dist/sdk/errors.js"
+    },
+    "./openapi": {
+      "types": "./dist/sdk/openapi.d.ts",
+      "import": "./dist/sdk/openapi.js"
     }
   },
   "bin": {
@@ -44,6 +48,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@asteasolutions/zod-to-openapi": "^7.3.4",
     "@inquirer/prompts": "^8.4.3",
     "chalk": "^5.3.0",
     "chokidar": "^4.0.1",
