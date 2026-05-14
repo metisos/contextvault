@@ -32,6 +32,8 @@ interface CachedKey {
   identity: AuthIdentity;
   grants: ApiKeyGrant[];
   keyId: string;
+  displayName: string | null;
+  memberType: "agent" | "operator";
   expiresAt: number;
 }
 
@@ -59,9 +61,17 @@ function hashToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
 
+export interface VerifiedApiKey {
+  identity: AuthIdentity;
+  grants: ApiKeyGrant[];
+  keyId: string;
+  displayName: string | null;
+  memberType: "agent" | "operator";
+}
+
 export async function verifyApiKey(
   bearer: string | undefined | null,
-): Promise<{ identity: AuthIdentity; grants: ApiKeyGrant[]; keyId: string } | null> {
+): Promise<VerifiedApiKey | null> {
   if (!bearer) return null;
   const token = bearer.startsWith("Bearer ") ? bearer.slice(7).trim() : bearer.trim();
   if (!token.startsWith(PREFIX)) return null;
@@ -70,7 +80,13 @@ export async function verifyApiKey(
   const cached = cache.get(hash);
   if (cached && cached.expiresAt > Date.now()) {
     void touchLastUsed(hash);
-    return { identity: cached.identity, grants: cached.grants, keyId: cached.keyId };
+    return {
+      identity: cached.identity,
+      grants: cached.grants,
+      keyId: cached.keyId,
+      displayName: cached.displayName,
+      memberType: cached.memberType,
+    };
   }
 
   const snap = await getDb()
@@ -97,14 +113,24 @@ export async function verifyApiKey(
     orgId,
   };
   const grants = (data.grants ?? []) as ApiKeyGrant[];
+  // Surface the human label + member_type so the daemon's actors row gets the
+  // operator's real name (e.g. "Titan") and the right type — not the raw
+  // actor_id and a default 'agent'. See projectGrants() below.
+  const rawName = typeof data.name === "string" ? data.name.trim() : "";
+  const displayName = rawName.length > 0 ? rawName : null;
+  const memberType: "agent" | "operator" =
+    data.member_type === "operator" ? "operator" : "agent";
+
   cache.set(hash, {
     identity,
     grants,
     keyId: data.id ?? doc.id,
+    displayName,
+    memberType,
     expiresAt: Date.now() + CACHE_TTL_MS,
   });
   void touchLastUsed(hash, orgId, data.id ?? doc.id);
-  return { identity, grants, keyId: data.id ?? doc.id };
+  return { identity, grants, keyId: data.id ?? doc.id, displayName, memberType };
 }
 
 async function touchLastUsed(hash: string, orgId?: string, keyId?: string): Promise<void> {
@@ -143,13 +169,19 @@ async function touchLastUsed(hash: string, orgId?: string, keyId?: string): Prom
 // Project an API key's declared grants into the daemon's SQLite grants table
 // so the existing can() permission check finds them. Idempotent — only
 // inserts rows that don't already exist for this actor+pattern+ops.
+//
+// `displayName` and `memberType` come from the api-key Firestore doc and are
+// upserted into the actors row so the dashboard's /workers endpoint shows the
+// operator's real name (e.g. "Titan") and the right actor_type. Earlier
+// versions of this code stored `name = actor_id` and hardcoded `actor_type =
+// 'agent'`; the ON CONFLICT below repairs both for keys that pre-date this fix.
 export function projectGrants(
   sqlite: Database,
   actorId: string,
   grants: ApiKeyGrant[],
+  displayName?: string | null,
+  memberType: "agent" | "operator" = "agent",
 ): void {
-  if (grants.length === 0) return;
-
   // The daemon's grants table stores operations as a comma-joined string
   // (e.g. "read,write"). API keys list ops one-at-a-time per pattern; we
   // group by pattern and merge ops to match.
@@ -160,14 +192,20 @@ export function projectGrants(
     byPattern.set(g.pattern, set);
   }
 
-  // Ensure the actor exists in the actors table — the can() check joins on
-  // actor_id and returns "actor not found" otherwise.
+  // Ensure the actor exists with the correct name + type. Upsert so that
+  // rows seeded by the old code (name = actor_id, type = 'agent') get
+  // repaired on the next request from this key.
+  const nowIso = new Date().toISOString();
+  const resolvedName = displayName && displayName.length > 0 ? displayName : actorId;
   sqlite
     .prepare(
-      `INSERT OR IGNORE INTO actors (actor_id, actor_type, name, agent_class, created_at)
-       VALUES (?, 'agent', ?, NULL, ?)`,
+      `INSERT INTO actors (actor_id, actor_type, name, agent_class, created_at)
+       VALUES (?, ?, ?, NULL, ?)
+       ON CONFLICT(actor_id) DO UPDATE SET
+         name = excluded.name,
+         actor_type = excluded.actor_type`,
     )
-    .run(actorId, actorId, new Date().toISOString());
+    .run(actorId, memberType, resolvedName, nowIso);
 
   const check = sqlite.prepare(
     `SELECT id FROM grants WHERE actor_id = ? AND artifact_pattern = ? AND operations = ?`,

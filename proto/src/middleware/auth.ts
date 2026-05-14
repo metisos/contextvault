@@ -43,8 +43,16 @@ export function authMiddleware(opts: AuthMiddlewareOpts): RequestHandler {
         return;
       }
       // Project the key's declared grants into SQLite so the can() check
-      // sees them. Idempotent.
-      projectGrants(db, result.identity.uid, result.grants);
+      // sees them. Idempotent. Also upserts the actor row's display name +
+      // type from the api-key doc so the dashboard shows "Titan" instead of
+      // the raw actor_id.
+      projectGrants(
+        db,
+        result.identity.uid,
+        result.grants,
+        result.displayName,
+        result.memberType,
+      );
       req.auth = result.identity;
       next();
       return;
