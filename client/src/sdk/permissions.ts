@@ -12,14 +12,19 @@ import type {
   RevokeGrantResponse,
 } from "./types.js";
 
+function idemHeader(key?: string): Record<string, string> | undefined {
+  return key ? { "Idempotency-Key": key } : undefined;
+}
+
 export function makePermissions(request: CVRequest) {
   return {
     /** Create a grant — pattern + ops, scoped to an actor_id or agent_class. */
-    async create(input: CreateGrantRequest): Promise<CreateGrantResponse> {
+    async create(input: CreateGrantRequest, opts?: { idempotencyKey?: string }): Promise<CreateGrantResponse> {
       return request<CreateGrantResponse>({
         method: "POST",
         path: "/permissions",
         body: input,
+        headers: idemHeader(opts?.idempotencyKey),
         responseSchema: s.CreateGrantResponseSchema,
       });
     },
@@ -40,10 +45,11 @@ export function makePermissions(request: CVRequest) {
     },
 
     /** Revoke a single grant by id. Refuses to revoke owner-wide grants. */
-    async revoke(id: number): Promise<RevokeGrantResponse> {
+    async revoke(id: number, opts?: { idempotencyKey?: string }): Promise<RevokeGrantResponse> {
       return request<RevokeGrantResponse>({
         method: "DELETE",
         path: `/permissions/${id}`,
+        headers: idemHeader(opts?.idempotencyKey),
         responseSchema: s.RevokeGrantResponseSchema,
       });
     },

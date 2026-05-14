@@ -6,14 +6,19 @@ import type { CVRequest } from "./client.js";
 import * as s from "./schemas.js";
 import type { Actor, CreateActorRequest, HeartbeatResponse } from "./types.js";
 
+function idemHeader(key?: string): Record<string, string> | undefined {
+  return key ? { "Idempotency-Key": key } : undefined;
+}
+
 export function makeActors(request: CVRequest) {
   return {
     /** Register a new actor (human/agent/operator). */
-    async create(input: CreateActorRequest): Promise<Actor> {
+    async create(input: CreateActorRequest, opts?: { idempotencyKey?: string }): Promise<Actor> {
       return request<Actor>({
         method: "POST",
         path: "/actors",
         body: input,
+        headers: idemHeader(opts?.idempotencyKey),
         responseSchema: s.ActorSchema,
       });
     },

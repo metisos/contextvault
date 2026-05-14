@@ -1,6 +1,6 @@
 {
   "name": "contextvault-client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Typed SDK + CLI for Context Vault — talk to the daemon at contextvault.metisos.co from Node, browsers, agents, or the terminal.",
   "license": "Apache-2.0",
   "homepage": "https://contextvault.metisos.co",

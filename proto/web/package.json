@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@arcadeai/arcadejs": "^2.4.1",
-    "contextvault-client": "^0.2.0",
+    "contextvault-client": "^0.3.0",
     "firebase": "^12.13.0",
     "firebase-admin": "^13.9.0",
     "next": "16.2.6",

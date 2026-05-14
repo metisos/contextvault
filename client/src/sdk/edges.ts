@@ -18,6 +18,8 @@ export interface CreateEdgeInput {
   edge_type: string;
   summary?: string;
   workspaceId?: string;
+  /** Idempotency-Key header — safe to retry without dupes. */
+  idempotencyKey?: string;
 }
 
 export interface QueryEdgesInput {
@@ -27,15 +29,20 @@ export interface QueryEdgesInput {
   workspaceId?: string;
 }
 
+function idemHeader(key?: string): Record<string, string> | undefined {
+  return key ? { "Idempotency-Key": key } : undefined;
+}
+
 export function makeEdges(request: CVRequest) {
   return {
     /** Create a typed edge. */
     async create(input: CreateEdgeInput): Promise<CreateEdgeResponse> {
-      const { workspaceId, ...body } = input;
+      const { workspaceId, idempotencyKey, ...body } = input;
       return request<CreateEdgeResponse>({
         method: "POST",
         path: "/edges",
         body,
+        headers: idemHeader(idempotencyKey),
         workspaceId,
         responseSchema: s.CreateEdgeResponseSchema,
       });
@@ -46,12 +53,13 @@ export function makeEdges(request: CVRequest) {
       source: string,
       target: string,
       type: string,
-      opts?: { workspaceId?: string },
+      opts?: { workspaceId?: string; idempotencyKey?: string },
     ): Promise<{ removed: true }> {
       return request<{ removed: true }>({
         method: "DELETE",
         path: "/edges",
         query: { source, target, type },
+        headers: idemHeader(opts?.idempotencyKey),
         workspaceId: opts?.workspaceId,
       });
     },

@@ -28,7 +28,7 @@
     "@anthropic-ai/sdk": "^0.95.1",
     "@cocalc/fuse-native": "^2.4.3",
     "better-sqlite3": "^11.3.0",
-    "contextvault-client": "^0.2.0",
+    "contextvault-client": "^0.3.0",
     "express": "^4.21.1",
     "firebase-admin": "^12.7.0",
     "js-yaml": "^4.1.0",

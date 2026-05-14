@@ -27,6 +27,8 @@ export interface CreateArtifactInput {
   content_b64?: string;
   summary?: string;
   workspaceId?: string;
+  /** Idempotency-Key header. Lets safe retries dedupe — see daemon's idempotency middleware. */
+  idempotencyKey?: string;
 }
 
 export interface UpdateArtifactInput {
@@ -35,6 +37,8 @@ export interface UpdateArtifactInput {
   /** Send an If-Match header with this head_version. Daemon returns 412 if mismatched. */
   ifMatch?: number;
   workspaceId?: string;
+  /** Idempotency-Key header — see daemon's idempotency middleware. */
+  idempotencyKey?: string;
 }
 
 export interface SaveArtifactInput {
@@ -45,6 +49,13 @@ export interface SaveArtifactInput {
   /** Optional version-history summary. */
   summary?: string;
   workspaceId?: string;
+  /** Idempotency-Key header — applied to both the POST and the PUT fallback. */
+  idempotencyKey?: string;
+}
+
+/** Build the Idempotency-Key header object, or undefined if no key was given. */
+function idemHeader(key?: string): Record<string, string> | undefined {
+  return key ? { "Idempotency-Key": key } : undefined;
 }
 
 export interface NeighborhoodInput {
@@ -70,11 +81,12 @@ export function makeArtifacts(request: CVRequest) {
     /** Create a NEW artifact. Throws CVConflictError if the URI already exists —
      *  use `save()` if you want upsert semantics. */
     async create(input: CreateArtifactInput): Promise<CreateArtifactResponse> {
-      const { workspaceId, ...body } = input;
+      const { workspaceId, idempotencyKey, ...body } = input;
       return request<CreateArtifactResponse>({
         method: "POST",
         path: "/artifacts",
         body,
+        headers: idemHeader(idempotencyKey),
         workspaceId,
         responseSchema: s.CreateArtifactResponseSchema,
       });
@@ -83,14 +95,16 @@ export function makeArtifacts(request: CVRequest) {
     /** UPDATE an existing artifact — bumps head_version. Throws 404 if the
      *  URI doesn't exist (use `save()` for upsert). */
     async update(uri: string, input: UpdateArtifactInput): Promise<UpdateArtifactResponse> {
-      const { workspaceId, ifMatch, ...body } = input;
-      const headers = ifMatch !== undefined ? { "If-Match": String(ifMatch) } : undefined;
+      const { workspaceId, ifMatch, idempotencyKey, ...body } = input;
+      const headers: Record<string, string> = {};
+      if (ifMatch !== undefined) headers["If-Match"] = String(ifMatch);
+      if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
       return request<UpdateArtifactResponse>({
         method: "PUT",
         path: "/artifacts",
         query: { uri },
         body,
-        headers,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
         workspaceId,
         responseSchema: s.UpdateArtifactResponseSchema,
       });
@@ -121,6 +135,7 @@ export function makeArtifacts(request: CVRequest) {
           content,
           summary: input?.summary,
           workspaceId: input?.workspaceId,
+          idempotencyKey: input?.idempotencyKey,
         });
       } catch (e) {
         if (e instanceof CVConflictError && e.reason.includes("already exists")) {
@@ -128,6 +143,7 @@ export function makeArtifacts(request: CVRequest) {
             content,
             summary: input?.summary,
             workspaceId: input?.workspaceId,
+            idempotencyKey: input?.idempotencyKey,
           });
         }
         throw e;
@@ -135,11 +151,12 @@ export function makeArtifacts(request: CVRequest) {
     },
 
     /** Soft-delete. Sets deleted_at; recoverable directly in SQLite. */
-    async remove(uri: string, opts?: { workspaceId?: string }): Promise<DeleteArtifactResponse> {
+    async remove(uri: string, opts?: { workspaceId?: string; idempotencyKey?: string }): Promise<DeleteArtifactResponse> {
       return request<DeleteArtifactResponse>({
         method: "DELETE",
         path: "/artifacts",
         query: { uri },
+        headers: idemHeader(opts?.idempotencyKey),
         workspaceId: opts?.workspaceId,
       });
     },
@@ -147,11 +164,12 @@ export function makeArtifacts(request: CVRequest) {
     /** Atomically rewrite the URI in artifacts, versions, edges. Provenance
      *  rows stay on the old URI but a move_out/move_in pair delineates the
      *  boundary. */
-    async move(fromUri: string, toUri: string, opts?: { workspaceId?: string }): Promise<MoveArtifactResponse> {
+    async move(fromUri: string, toUri: string, opts?: { workspaceId?: string; idempotencyKey?: string }): Promise<MoveArtifactResponse> {
       return request<MoveArtifactResponse>({
         method: "POST",
         path: "/artifacts/move",
         body: { from_uri: fromUri, to_uri: toUri },
+        headers: idemHeader(opts?.idempotencyKey),
         workspaceId: opts?.workspaceId,
         responseSchema: s.MoveArtifactResponseSchema,
       });

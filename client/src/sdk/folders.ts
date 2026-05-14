@@ -14,6 +14,10 @@ function encodePath(path: string): string {
   return path.replace(/^\/+|\/+$/g, "").split("/").map(encodeURIComponent).join("/");
 }
 
+function idemHeader(key?: string): Record<string, string> | undefined {
+  return key ? { "Idempotency-Key": key } : undefined;
+}
+
 export function makeFolders(request: CVRequest) {
   return {
     /** All folder metadata rows for the workspace. */
@@ -41,13 +45,19 @@ export function makeFolders(request: CVRequest) {
     /** Upsert folder metadata (description and/or owner_actor). Owner-only. */
     async upsert(
       path: string,
-      input: { description?: string; owner_actor?: string | null; workspaceId?: string },
+      input: {
+        description?: string;
+        owner_actor?: string | null;
+        workspaceId?: string;
+        idempotencyKey?: string;
+      },
     ): Promise<FolderMetadata> {
-      const { workspaceId, ...body } = input;
+      const { workspaceId, idempotencyKey, ...body } = input;
       const res = await request<{ folder: FolderMetadata }>({
         method: "PUT",
         path: `/folders/metadata/${encodePath(path)}`,
         body,
+        headers: idemHeader(idempotencyKey),
         workspaceId,
         responseSchema: s.FolderMetadataGetResponseSchema,
       });
@@ -55,10 +65,11 @@ export function makeFolders(request: CVRequest) {
     },
 
     /** Delete folder metadata. Owner-only. */
-    async remove(path: string, opts?: { workspaceId?: string }): Promise<DeleteFolderMetadataResponse> {
+    async remove(path: string, opts?: { workspaceId?: string; idempotencyKey?: string }): Promise<DeleteFolderMetadataResponse> {
       return request<DeleteFolderMetadataResponse>({
         method: "DELETE",
         path: `/folders/metadata/${encodePath(path)}`,
+        headers: idemHeader(opts?.idempotencyKey),
         workspaceId: opts?.workspaceId,
       });
     },
