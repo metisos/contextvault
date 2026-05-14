@@ -9,6 +9,7 @@ import { Router } from "express";
 import type { Database } from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import type { EventBus } from "../events.js";
+import { badRequest, forbidden, notFound } from "../lib/errors.js";
 
 interface FolderMetadataRow {
   org_id: string;
@@ -58,25 +59,25 @@ export function foldersRouter(opts: { db: Database; bus: EventBus }): Router {
   r.get("/metadata/:path(*)", (req, res) => {
     const orgId = req.org!.id;
     const path = normalizePath(String(req.params.path ?? ""));
-    if (!path) return res.status(400).json({ error: "bad_request", reason: "path required" });
+    if (!path) return badRequest(res, "path required");
     const row = db
       .prepare(
         `SELECT org_id, folder_path, description, owner_actor, created_at, updated_at
          FROM folder_metadata WHERE org_id = ? AND folder_path = ?`,
       )
       .get(orgId, path) as FolderMetadataRow | undefined;
-    if (!row) return res.status(404).json({ error: "not_found" });
+    if (!row) return notFound(res);
     res.json({ folder: row });
   });
 
   // PUT /folders/metadata/:path — upsert. Owner-only.
   r.put("/metadata/:path(*)", (req, res) => {
     if (!isOwner(req)) {
-      return res.status(403).json({ error: "forbidden", reason: "owner only" });
+      return forbidden(res, "owner only");
     }
     const orgId = req.org!.id;
     const path = normalizePath(String(req.params.path ?? ""));
-    if (!path) return res.status(400).json({ error: "bad_request", reason: "path required" });
+    if (!path) return badRequest(res, "path required");
 
     const body = (req.body ?? {}) as { description?: string; owner_actor?: string | null };
     const description = typeof body.description === "string" ? body.description.trim() : null;
@@ -136,16 +137,16 @@ export function foldersRouter(opts: { db: Database; bus: EventBus }): Router {
   // DELETE /folders/metadata/:path — owner-only
   r.delete("/metadata/:path(*)", (req, res) => {
     if (!isOwner(req)) {
-      return res.status(403).json({ error: "forbidden", reason: "owner only" });
+      return forbidden(res, "owner only");
     }
     const orgId = req.org!.id;
     const path = normalizePath(String(req.params.path ?? ""));
-    if (!path) return res.status(400).json({ error: "bad_request", reason: "path required" });
+    if (!path) return badRequest(res, "path required");
 
     const info = db
       .prepare(`DELETE FROM folder_metadata WHERE org_id = ? AND folder_path = ?`)
       .run(orgId, path);
-    if (info.changes === 0) return res.status(404).json({ error: "not_found" });
+    if (info.changes === 0) return notFound(res);
 
     bus.emit({
       event_id: `evt_${randomUUID()}`,

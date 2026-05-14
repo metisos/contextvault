@@ -15,6 +15,7 @@ import type { Database } from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { BlobStore } from "../blobstore.js";
+import { badRequest, errorResponse } from "../lib/errors.js";
 import { can } from "../permissions.js";
 import { EventBus } from "../events.js";
 import type { ChangeEvent } from "../types.js";
@@ -777,9 +778,10 @@ export function chatRouter(opts: { db: Database; blobs: BlobStore; bus: EventBus
 
   r.post("/", async (req, res) => {
     if (!client) {
-      return res.status(503).json({
-        error: "no_anthropic_key",
-        reason: "Daemon was started without ANTHROPIC_API_KEY in env",
+      return errorResponse(res, {
+        code: "no_anthropic_key",
+        message: "Daemon was started without ANTHROPIC_API_KEY in env",
+        status: 503,
       });
     }
     // The user's UID is on req.auth.uid — we *don't* attribute MetisOS's
@@ -789,7 +791,7 @@ export function chatRouter(opts: { db: Database; blobs: BlobStore; bus: EventBus
     // that follows. See attribution discussion below the tool-dispatch loop.
     const messages = normalizeMessages(req.body?.messages);
     if (!messages) {
-      return res.status(400).json({ error: "messages array required" });
+      return badRequest(res, "messages array required");
     }
     const orgObj = req.org!;
     const org = orgObj.id;
@@ -840,13 +842,18 @@ export function chatRouter(opts: { db: Database; blobs: BlobStore; bus: EventBus
         });
       } catch (e: unknown) {
         if (e instanceof Anthropic.APIError) {
-          return res.status(502).json({
-            error: "anthropic_error",
-            status: e.status,
-            detail: e.message,
+          return errorResponse(res, {
+            code: "anthropic_error",
+            message: e.message,
+            status: 502,
+            context: { upstream_status: e.status },
           });
         }
-        return res.status(502).json({ error: "anthropic_unreachable", detail: String(e) });
+        return errorResponse(res, {
+          code: "anthropic_unreachable",
+          message: String(e),
+          status: 502,
+        });
       }
 
       cacheReadTokens += response.usage.cache_read_input_tokens ?? 0;

@@ -2,6 +2,7 @@ import { Router } from "express";
 import type { Database } from "better-sqlite3";
 import { can } from "../permissions.js";
 import type { Operation } from "../types.js";
+import { badRequest, conflict, errorResponse, notFound } from "../lib/errors.js";
 
 interface GrantRow {
   id: number;
@@ -23,19 +24,17 @@ export function permissionsRouter(opts: { db: Database }): Router {
   r.post("/", (req, res) => {
     const { actor_id, agent_class, artifact_pattern, operations, org_id } = req.body ?? {};
     if (!artifact_pattern || !operations) {
-      return res
-        .status(400)
-        .json({ error: "bad_request", reason: "artifact_pattern and operations required" });
+      return badRequest(res, "artifact_pattern and operations required");
     }
     if (!actor_id && !agent_class) {
-      return res
-        .status(400)
-        .json({ error: "bad_request", reason: "actor_id or agent_class required" });
+      return badRequest(res, "actor_id or agent_class required");
     }
     if (org_id && !String(artifact_pattern).startsWith(`ctx://${org_id}/`)) {
-      return res.status(400).json({
-        error: "uri_org_mismatch",
-        reason: `artifact_pattern must start with ctx://${org_id}/`,
+      return errorResponse(res, {
+        code: "uri_org_mismatch",
+        message: `artifact_pattern must start with ctx://${org_id}/`,
+        status: 400,
+        context: { org_id, artifact_pattern },
       });
     }
     const ops = (Array.isArray(operations) ? operations : [operations]).join(",");
@@ -101,7 +100,7 @@ export function permissionsRouter(opts: { db: Database }): Router {
   r.delete("/:id", (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isFinite(id)) {
-      return res.status(400).json({ error: "bad_request", reason: "id must be a number" });
+      return badRequest(res, "id must be a number");
     }
     const grant = db
       .prepare(
@@ -109,7 +108,7 @@ export function permissionsRouter(opts: { db: Database }): Router {
          FROM grants WHERE id = ?`,
       )
       .get(id) as GrantRow | undefined;
-    if (!grant) return res.status(404).json({ error: "not_found" });
+    if (!grant) return notFound(res);
 
     // Owner-lockout guard: if this grant is keyed on a uid AND the pattern is
     // ctx://{ws}/** AND that uid IS the owner of {ws}, refuse. Without their
@@ -120,11 +119,11 @@ export function permissionsRouter(opts: { db: Database }): Router {
       // We can't easily call OrgProvider here without piping it in, so we use a
       // softer heuristic: refuse to delete any uid-keyed `ctx://{ws}/**` grant.
       // The admin can revoke by re-granting a narrower pattern instead.
-      return res.status(409).json({
-        error: "owner_grant_protected",
-        reason:
-          "refusing to revoke a workspace-wide grant via this endpoint — narrow the grant first or rotate the actor.",
-      });
+      return conflict(
+        res,
+        "refusing to revoke a workspace-wide grant via this endpoint — narrow the grant first or rotate the actor.",
+        { grant_id: grant.id, code: "owner_grant_protected" },
+      );
     }
 
     db.prepare(`DELETE FROM grants WHERE id = ?`).run(id);
@@ -140,9 +139,7 @@ export function permissionsRouter(opts: { db: Database }): Router {
     const opQ = req.query.op ? String(req.query.op) : "read";
     const op = (opQ === "write" ? "write" : "read") as Operation;
     if (!actorId || !orgId) {
-      return res
-        .status(400)
-        .json({ error: "bad_request", reason: "actor_id and org_id required" });
+      return badRequest(res, "actor_id and org_id required");
     }
     const limit = Math.min(Math.max(1, Number(req.query.limit ?? 200)), 1000);
     const prefix = `ctx://${orgId}/`;
@@ -170,9 +167,7 @@ export function permissionsRouter(opts: { db: Database }): Router {
     const uri = String(req.query.uri ?? "");
     const op = String(req.query.op ?? "");
     if (!actor_id || !uri || !op) {
-      return res
-        .status(400)
-        .json({ error: "bad_request", reason: "actor_id, uri, op required" });
+      return badRequest(res, "actor_id, uri, op required");
     }
     const decision = can({ db }, actor_id, uri, op as Operation);
     res.json({

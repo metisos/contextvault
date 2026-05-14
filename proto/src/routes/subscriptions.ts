@@ -3,6 +3,7 @@ import type { Database } from "better-sqlite3";
 import { minimatch } from "minimatch";
 import type { EventBus } from "../events.js";
 import type { ChangeEvent } from "../types.js";
+import { errorResponse, notImplemented } from "../lib/errors.js";
 
 export function subscriptionsRouter(opts: { db: Database; bus: EventBus }): Router {
   const { bus } = opts;
@@ -19,7 +20,12 @@ export function subscriptionsRouter(opts: { db: Database; bus: EventBus }): Rout
       pattern = `ctx://${orgId}/**`;
     } else if (rawPattern.startsWith("ctx://")) {
       if (!rawPattern.startsWith(`ctx://${orgId}/`)) {
-        res.status(400).json({ error: "pattern_org_mismatch", reason: `pattern must be under ctx://${orgId}/` });
+        errorResponse(res, {
+          code: "pattern_org_mismatch",
+          message: `pattern must be under ctx://${orgId}/`,
+          status: 400,
+          context: { org_id: orgId },
+        });
         return;
       }
       pattern = rawPattern;
@@ -61,8 +67,8 @@ export function subscriptionsRouter(opts: { db: Database; bus: EventBus }): Rout
     });
   });
 
-  r.post("/", (_req, res) => res.status(501).json({ error: "not_implemented" }));
-  r.get("/:sub_id/feed", (_req, res) => res.status(501).json({ error: "not_implemented" }));
+  r.post("/", (_req, res) => notImplemented(res));
+  r.get("/:sub_id/feed", (_req, res) => notImplemented(res));
 
   return r;
 }

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import type { Database } from "better-sqlite3";
+import { badRequest, conflict, notFound } from "../lib/errors.js";
 
 const ACTOR_TYPES = new Set(["human", "agent", "operator"]);
 const ACTOR_COLUMNS = "actor_id, actor_type, name, agent_class, description, watch_pattern, last_seen_at, created_at";
@@ -11,16 +12,16 @@ export function actorsRouter(opts: { db: Database }): Router {
   r.post("/", (req, res) => {
     const { actor_id, actor_type, name, agent_class, description, watch_pattern } = req.body ?? {};
     if (!actor_id || !actor_type || !name) {
-      return res.status(400).json({ error: "bad_request", reason: "actor_id, actor_type, name required" });
+      return badRequest(res, "actor_id, actor_type, name required");
     }
     if (!ACTOR_TYPES.has(actor_type)) {
-      return res.status(400).json({ error: "bad_request", reason: "actor_type must be human, agent, or operator" });
+      return badRequest(res, "actor_type must be human, agent, or operator");
     }
     if (actor_type === "agent" && !agent_class) {
-      return res.status(400).json({ error: "bad_request", reason: "agent_class required for agent actors" });
+      return badRequest(res, "agent_class required for agent actors");
     }
     if (actor_type === "operator" && !watch_pattern) {
-      return res.status(400).json({ error: "bad_request", reason: "watch_pattern required for operator actors" });
+      return badRequest(res, "watch_pattern required for operator actors");
     }
     try {
       db.prepare(
@@ -37,7 +38,7 @@ export function actorsRouter(opts: { db: Database }): Router {
       );
     } catch (e: any) {
       if (String(e.message).includes("UNIQUE")) {
-        return res.status(409).json({ error: "conflict", reason: "actor already exists" });
+        return conflict(res, "actor already exists");
       }
       throw e;
     }
@@ -62,9 +63,9 @@ export function actorsRouter(opts: { db: Database }): Router {
   r.post("/:actor_id/heartbeat", (req, res) => {
     const id = req.params.actor_id;
     const actor = db.prepare(`SELECT actor_type FROM actors WHERE actor_id = ?`).get(id) as { actor_type: string } | undefined;
-    if (!actor) return res.status(404).json({ error: "not_found" });
+    if (!actor) return notFound(res);
     if (actor.actor_type !== "operator") {
-      return res.status(400).json({ error: "bad_request", reason: "heartbeat is only for operators" });
+      return badRequest(res, "heartbeat is only for operators");
     }
     const now = new Date().toISOString();
     db.prepare(`UPDATE actors SET last_seen_at = ? WHERE actor_id = ?`).run(now, id);
@@ -73,7 +74,7 @@ export function actorsRouter(opts: { db: Database }): Router {
 
   r.get("/:actor_id", (req, res) => {
     const row = db.prepare(`SELECT ${ACTOR_COLUMNS} FROM actors WHERE actor_id = ?`).get(req.params.actor_id);
-    if (!row) return res.status(404).json({ error: "not_found" });
+    if (!row) return notFound(res);
     res.json(row);
   });
 

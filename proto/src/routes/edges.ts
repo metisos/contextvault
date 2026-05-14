@@ -6,13 +6,16 @@ import { randomUUID } from "node:crypto";
 import { can } from "../permissions.js";
 import type { EventBus } from "../events.js";
 import { uriBelongsToOrg } from "../middleware/org.js";
+import { badRequest, errorResponse, forbidden, notFound } from "../lib/errors.js";
 
 function rejectIfWrongOrg(req: any, res: any, ...uris: string[]): boolean {
   for (const uri of uris) {
     if (!uriBelongsToOrg(uri, req.org.id)) {
-      res.status(400).json({
-        error: "uri_org_mismatch",
-        reason: `uri must start with ctx://${req.org.id}/ — got ${uri}`,
+      errorResponse(res, {
+        code: "uri_org_mismatch",
+        message: `uri must start with ctx://${req.org.id}/ — got ${uri}`,
+        status: 400,
+        context: { org_id: req.org.id, uri },
       });
       return true;
     }
@@ -37,11 +40,11 @@ export function edgesRouter(opts: { db: Database; bus: EventBus }): Router {
     const actorId = req.auth!.uid;
     const { source_uri, target_uri, edge_type, summary } = req.body ?? {};
     if (!source_uri || !target_uri || !edge_type) {
-      return res.status(400).json({ error: "bad_request", reason: "source_uri, target_uri, edge_type required" });
+      return badRequest(res, "source_uri, target_uri, edge_type required");
     }
     if (rejectIfWrongOrg(req, res, source_uri, target_uri)) return;
     const d = can({ db }, actorId, source_uri, "write");
-    if (!d.allowed) return res.status(403).json({ error: "forbidden", reason: d.reason });
+    if (!d.allowed) return forbidden(res, d.reason);
 
     const nowIso = new Date().toISOString();
     db.prepare(
@@ -74,16 +77,16 @@ export function edgesRouter(opts: { db: Database; bus: EventBus }): Router {
     const target = String(req.query.target ?? "");
     const type = String(req.query.type ?? "");
     if (!source || !target || !type) {
-      return res.status(400).json({ error: "bad_request", reason: "source, target, type required" });
+      return badRequest(res, "source, target, type required");
     }
     if (rejectIfWrongOrg(req, res, source, target)) return;
     const d = can({ db }, actorId, source, "write");
-    if (!d.allowed) return res.status(403).json({ error: "forbidden", reason: d.reason });
+    if (!d.allowed) return forbidden(res, d.reason);
 
     const info = db
       .prepare(`DELETE FROM edges WHERE source_uri = ? AND edge_type = ? AND target_uri = ?`)
       .run(source, type, target);
-    if (info.changes === 0) return res.status(404).json({ error: "not_found" });
+    if (info.changes === 0) return notFound(res);
 
     const nowIso = new Date().toISOString();
     db.prepare(
@@ -111,7 +114,7 @@ export function edgesRouter(opts: { db: Database; bus: EventBus }): Router {
     const target = req.query.target ? String(req.query.target) : null;
     const type = req.query.type ? String(req.query.type) : null;
     if (!source && !target) {
-      return res.status(400).json({ error: "bad_request", reason: "source or target required" });
+      return badRequest(res, "source or target required");
     }
     if (source && rejectIfWrongOrg(req, res, source)) return;
     if (target && rejectIfWrongOrg(req, res, target)) return;
@@ -120,7 +123,7 @@ export function edgesRouter(opts: { db: Database; bus: EventBus }): Router {
     if (source) {
       // Outbound: actor needs read on source
       const d = can({ db }, actorId, source, "read");
-      if (!d.allowed) return res.status(403).json({ error: "forbidden", reason: d.reason });
+      if (!d.allowed) return forbidden(res, d.reason);
       rows = type
         ? (db.prepare(`SELECT * FROM edges WHERE source_uri = ? AND edge_type = ?`).all(source, type) as EdgeRow[])
         : (db.prepare(`SELECT * FROM edges WHERE source_uri = ?`).all(source) as EdgeRow[]);
@@ -129,7 +132,7 @@ export function edgesRouter(opts: { db: Database; bus: EventBus }): Router {
     } else {
       // Inbound: actor needs read on target
       const d = can({ db }, actorId, target!, "read");
-      if (!d.allowed) return res.status(403).json({ error: "forbidden", reason: d.reason });
+      if (!d.allowed) return forbidden(res, d.reason);
       rows = type
         ? (db.prepare(`SELECT * FROM edges WHERE target_uri = ? AND edge_type = ?`).all(target, type) as EdgeRow[])
         : (db.prepare(`SELECT * FROM edges WHERE target_uri = ?`).all(target) as EdgeRow[]);
@@ -176,10 +179,10 @@ export function edgesRouter(opts: { db: Database; bus: EventBus }): Router {
     const actorId = req.auth!.uid;
     const uri = String(req.query.uri ?? "");
     const hops = Math.min(Math.max(1, Number(req.query.hops ?? 1)), 3);
-    if (!uri) return res.status(400).json({ error: "bad_request", reason: "uri required" });
+    if (!uri) return badRequest(res, "uri required");
     if (rejectIfWrongOrg(req, res, uri)) return;
     if (!can({ db }, actorId, uri, "read").allowed) {
-      return res.status(403).json({ error: "forbidden", reason: "no read on start uri" });
+      return forbidden(res, "no read on start uri");
     }
 
     const visited = new Set<string>([uri]);

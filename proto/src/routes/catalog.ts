@@ -11,6 +11,7 @@ import {
   buildFolderCatalog,
   CatalogCache,
 } from "../catalog.js";
+import { badRequest, notFound } from "../lib/errors.js";
 
 export function catalogRouter(opts: { db: Database; bus: EventBus; cache: CatalogCache }): Router {
   const { db, bus, cache } = opts;
@@ -102,7 +103,7 @@ export function catalogRouter(opts: { db: Database; bus: EventBus; cache: Catalo
     const orgId = req.org!.id;
     const actorId = req.auth!.uid;
     const dept = String(req.params.dept ?? "").trim();
-    if (!dept) return res.status(400).json({ error: "bad_request", reason: "dept required" });
+    if (!dept) return badRequest(res, "dept required");
     const cached = cache.get(orgId, actorId, "dept", dept);
     if (cached) {
       res.setHeader("X-Catalog-Cache", "hit");
@@ -119,14 +120,14 @@ export function catalogRouter(opts: { db: Database; bus: EventBus; cache: Catalo
     const orgId = req.org!.id;
     const actorId = req.auth!.uid;
     const folderPath = String(req.params.path ?? "").trim();
-    if (!folderPath) return res.status(400).json({ error: "bad_request", reason: "path required" });
+    if (!folderPath) return badRequest(res, "path required");
     const cached = cache.get(orgId, actorId, "folder", folderPath);
     if (cached) {
       res.setHeader("X-Catalog-Cache", "hit");
       return res.json(cached);
     }
     const result = buildFolderCatalog(db, orgId, actorId, folderPath);
-    if (!result) return res.status(404).json({ error: "not_found" });
+    if (!result) return notFound(res);
     cache.set(orgId, actorId, "folder", folderPath, result);
     res.setHeader("X-Catalog-Cache", "miss");
     res.json(result);

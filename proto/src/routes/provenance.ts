@@ -1,5 +1,6 @@
 import { Router } from "express";
 import type { Database } from "better-sqlite3";
+import { errorResponse } from "../lib/errors.js";
 
 export function provenanceRouter(opts: { db: Database }): Router {
   const { db } = opts;
@@ -16,7 +17,12 @@ export function provenanceRouter(opts: { db: Database }): Router {
     const params: any[] = [`ctx://${orgId}/%`];
     if (artifact) {
       if (!artifact.startsWith(`ctx://${orgId}/`)) {
-        return res.status(400).json({ error: "uri_org_mismatch", reason: `artifact must start with ctx://${orgId}/` });
+        return errorResponse(res, {
+          code: "uri_org_mismatch",
+          message: `artifact must start with ctx://${orgId}/`,
+          status: 400,
+          context: { org_id: orgId, artifact },
+        });
       }
       clauses.push("artifact_uri = ?");
       params.push(artifact);
