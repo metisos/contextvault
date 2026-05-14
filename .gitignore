@@ -17,14 +17,14 @@ node_modules/
 # ── Build outputs ──
 proto/dist/
 proto/web/.next/
-cli/dist/
+client/dist/
 
 # ── Secrets / env ──
 .env
 .env.local
 .env*.local
 proto/.env*
-cli/.env*
+client/.env*
 
 # ── Local vault data (SQLite + blobs) ──
 .rcom/
