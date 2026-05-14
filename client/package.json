@@ -1,0 +1,59 @@
+{
+  "name": "contextvault-client",
+  "version": "0.1.0",
+  "description": "Typed SDK + CLI for Context Vault — talk to the daemon at contextvault.metisos.co from Node, browsers, agents, or the terminal.",
+  "license": "Apache-2.0",
+  "homepage": "https://contextvault.metisos.co",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/metisos/contextvault"
+  },
+  "type": "module",
+  "main": "./dist/sdk/index.js",
+  "module": "./dist/sdk/index.js",
+  "types": "./dist/sdk/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/sdk/index.d.ts",
+      "import": "./dist/sdk/index.js"
+    },
+    "./schemas": {
+      "types": "./dist/sdk/schemas.d.ts",
+      "import": "./dist/sdk/schemas.js"
+    },
+    "./errors": {
+      "types": "./dist/sdk/errors.d.ts",
+      "import": "./dist/sdk/errors.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsx src/sdk/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.4",
+    "tsup": "^8.3.0",
+    "tsx": "^4.19.1",
+    "typescript": "^5.6.2"
+  },
+  "keywords": [
+    "contextvault",
+    "context-vault",
+    "metisos",
+    "agent",
+    "sdk",
+    "typed-context",
+    "knowledge-graph"
+  ]
+}
