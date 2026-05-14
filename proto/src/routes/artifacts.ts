@@ -260,6 +260,29 @@ export function artifactsRouter(opts: {
     if (!art) return res.status(404).json({ error: "not_found" });
     if (art.deleted_at) return res.status(409).json({ error: "conflict", reason: "artifact soft-deleted" });
 
+    // Optimistic concurrency: If-Match: <head_version>. Lets two agents
+    // editing the same artifact avoid last-writer-wins. Without If-Match,
+    // behavior is unchanged (last writer still wins). The client SDK's
+    // update() sets this automatically by reading the current head first;
+    // callers opt out with force: true.
+    const ifMatch = req.header("if-match");
+    if (ifMatch !== undefined) {
+      const expected = Number(ifMatch);
+      if (!Number.isInteger(expected) || expected < 1) {
+        return res.status(400).json({
+          error: "bad_request",
+          reason: "If-Match must be a positive integer (the head_version you read)",
+        });
+      }
+      if (expected !== art.head_version) {
+        return res.status(412).json({
+          error: "precondition_failed",
+          reason: `If-Match ${expected} did not match current head_version ${art.head_version} — refetch and retry`,
+          context: { head_version: art.head_version },
+        });
+      }
+    }
+
     const { hash, bytes } = blobs.write(content);
     const nowIso = new Date().toISOString();
     const prev = art.head_version;
