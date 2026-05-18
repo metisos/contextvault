@@ -4,9 +4,11 @@ import { BlobStore } from "./blobstore.js";
 import { EventBus } from "./events.js";
 import type { AuthProvider } from "./auth/types.js";
 import type { OrgProvider } from "./org/types.js";
+import type { StorageProvider } from "./storage/types.js";
 import { authMiddleware } from "./middleware/auth.js";
 import { orgMiddleware } from "./middleware/org.js";
 import { idempotencyMiddleware, startIdempotencySweeper } from "./middleware/idempotency.js";
+import { storageMiddleware } from "./middleware/storage.js";
 import { artifactsRouter } from "./routes/artifacts.js";
 import { actorsRouter } from "./routes/actors.js";
 import { permissionsRouter } from "./routes/permissions.js";
@@ -36,8 +38,10 @@ export interface ServerOrgConfig {
 }
 
 export function makeServer(opts: {
-  db: Database;
-  blobs: BlobStore;
+  storage: StorageProvider;
+  storageKind: "sqlite" | "mongo";
+  db: Database | null; // SQLite-only legacy handle for idempotency middleware + legacy UI; null in Mongo mode
+  blobs: BlobStore | null; // SQLite-only legacy handle for FUSE/peer; null in Mongo mode
   bus: EventBus;
   auth: AuthProvider;
   org: OrgProvider;
@@ -47,7 +51,18 @@ export function makeServer(opts: {
   const app = express();
   app.use(express.json({ limit: "16mb" }));
 
-  app.get("/health", (_req, res) => res.json({ ok: true, version: "0.1.0", spec: "ctx-v0.3-draft" }));
+  // storage middleware runs before everything so even /health can call it.
+  app.use(storageMiddleware({ provider: opts.storage, kind: opts.storageKind }));
+
+  app.get("/health", async (req, res) => {
+    const h = await req.storage.healthCheck();
+    res.status(h.ok ? 200 : 503).json({
+      ok: h.ok,
+      version: "0.1.0",
+      spec: "ctx-v0.3-draft",
+      storage: { kind: opts.storageKind, ...h },
+    });
+  });
 
   // OpenAPI 3.1 spec — derived at boot from the same Zod schemas the
   // contextvault-client SDK uses. Single source of truth for the wire
@@ -60,37 +75,50 @@ export function makeServer(opts: {
   });
   app.get("/openapi.json", (_req, res) => res.json(openApiSpec));
 
-  const auth = authMiddleware({ provider: opts.auth, db: opts.db });
+  // Auth + org middleware use req.storage for actor + grant bootstrap.
+  const auth = authMiddleware({ provider: opts.auth });
   const org = orgMiddleware({
     provider: opts.org,
-    db: opts.db,
     defaultOrgId: opts.orgConfig?.defaultOrgId,
     demoCuratorUid: opts.orgConfig?.demoCuratorUid,
   });
-  const idempotency = idempotencyMiddleware({ db: opts.db });
-  startIdempotencySweeper(opts.db);
+  // Idempotency + idempotency sweeper are SQLite-only for now (Mongo path has
+  // TTL index on idempotency_keys so the sweeper isn't needed; middleware
+  // refactor to provider is a follow-up).
+  const idempotency = opts.db
+    ? idempotencyMiddleware({ db: opts.db })
+    : ((_req: express.Request, _res: express.Response, next: express.NextFunction) => next());
+  if (opts.db) startIdempotencySweeper(opts.db);
 
-  // Org-scoped: every request operates inside a single org's URI namespace.
-  // idempotency middleware sits after auth+org so it has req.auth.uid for
-  // keying the cache; it's a no-op on GET and on requests without an
-  // Idempotency-Key header, so safe to mount everywhere.
-  app.use("/artifacts", auth, org, idempotency, artifactsRouter(opts));
-  app.use("/edges", auth, org, idempotency, edgesRouter(opts));
-  app.use("/subscriptions", auth, org, subscriptionsRouter(opts));
-  app.use("/provenance", auth, org, provenanceRouter(opts));
-  app.use("/chat", auth, org, chatRouter({ db: opts.db, blobs: opts.blobs, bus: opts.bus }));
-  app.use("/folders", auth, org, idempotency, foldersRouter({ db: opts.db, bus: opts.bus }));
+  // Routes. After Phase 1.3-1.5 refactor each router pulls state from
+  // req.storage (back-end-agnostic). The db/blobs in routerOpts are legacy
+  // pass-through for routes mid-migration; routes that have moved over ignore
+  // them, and in Mongo mode they're null (which would crash any not-yet-
+  // refactored route — that's a TODO).
+  const routerOpts = {
+    db: opts.db as Database,
+    blobs: opts.blobs as BlobStore,
+    bus: opts.bus,
+    auth: opts.auth,
+    org: opts.org,
+    orgConfig: opts.orgConfig,
+    ui: opts.ui,
+  };
+  app.use("/artifacts", auth, org, idempotency, artifactsRouter(routerOpts));
+  app.use("/edges", auth, org, idempotency, edgesRouter(routerOpts));
+  app.use("/subscriptions", auth, org, subscriptionsRouter(routerOpts));
+  app.use("/provenance", auth, org, provenanceRouter(routerOpts));
+  app.use("/chat", auth, org, chatRouter({ db: routerOpts.db, blobs: routerOpts.blobs, bus: opts.bus }));
+  app.use("/folders", auth, org, idempotency, foldersRouter({ db: routerOpts.db, bus: opts.bus }));
 
   const catalogCache = new CatalogCache();
-  app.use("/catalog", auth, org, catalogRouter({ db: opts.db, bus: opts.bus, cache: catalogCache }));
-  app.use("/search", auth, org, searchRouter({ db: opts.db }));
+  app.use("/catalog", auth, org, catalogRouter({ db: routerOpts.db, bus: opts.bus, cache: catalogCache }));
+  app.use("/search", auth, org, searchRouter({ db: routerOpts.db }));
 
   // Global / admin: not scoped to a single org. Auth-only.
-  app.use("/actors", auth, idempotency, actorsRouter(opts));
-  app.use("/permissions", auth, idempotency, permissionsRouter(opts));
-  // Workers (humans + agents + operators) are global; mounted at root so
-  // GET /operators, GET /agents, GET /workers match exactly per the dashboard plan.
-  app.use("/", auth, workersRouter(opts));
+  app.use("/actors", auth, idempotency, actorsRouter(routerOpts));
+  app.use("/permissions", auth, idempotency, permissionsRouter(routerOpts));
+  app.use("/", auth, workersRouter(routerOpts));
 
   // Desktop UI
   app.get("/", (_req, res) => {

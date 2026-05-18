@@ -27,13 +27,16 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.95.1",
     "@cocalc/fuse-native": "^2.4.3",
+    "@xenova/transformers": "^2.17.2",
     "better-sqlite3": "^11.3.0",
     "contextvault-client": "^0.3.0",
+    "dotenv": "^17.4.2",
     "express": "^4.21.1",
     "firebase-admin": "^12.7.0",
     "js-yaml": "^4.1.0",
     "mammoth": "^1.12.0",
     "minimatch": "^10.0.1",
+    "mongodb": "^7.2.0",
     "pdf-parse": "^2.4.5"
   },
   "devDependencies": {

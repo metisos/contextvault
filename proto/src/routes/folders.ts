@@ -1,24 +1,13 @@
-// Folder metadata CRUD. A "folder" here is any path under a workspace —
-// single-segment paths are dept-level (e.g. "engineering"), multi-segment
-// paths are folder-level ("engineering/auth-design"). One table, one model.
+// Folder metadata CRUD via the StorageProvider.
 //
-// All endpoints are auth + org-scoped. Writes are owner-only (workspace
-// owner). Reads are visible to anyone with workspace membership.
+// All endpoints are auth + org-scoped. Writes are owner-only; reads are visible
+// to any workspace member.
 
 import { Router } from "express";
 import type { Database } from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import type { EventBus } from "../events.js";
 import { badRequest, forbidden, notFound } from "../lib/errors.js";
-
-interface FolderMetadataRow {
-  org_id: string;
-  folder_path: string;
-  description: string | null;
-  owner_actor: string | null;
-  created_at: string;
-  updated_at: string;
-}
 
 function isOwner(req: { auth?: { uid?: string }; org?: { userId?: string } }): boolean {
   const uid = req.auth?.uid;
@@ -27,126 +16,64 @@ function isOwner(req: { auth?: { uid?: string }; org?: { userId?: string } }): b
 }
 
 function normalizePath(p: string): string {
-  return p
-    .split("/")
-    .map((seg) => seg.trim())
-    .filter(Boolean)
-    .join("/")
-    .toLowerCase();
+  return p.split("/").map((seg) => seg.trim()).filter(Boolean).join("/").toLowerCase();
 }
 
 export function foldersRouter(opts: { db: Database; bus: EventBus }): Router {
-  const { db, bus } = opts;
+  const { bus } = opts;
   const r = Router();
 
-  // GET /folders/metadata — list every folder metadata row for this org
-  r.get("/metadata", (req, res) => {
+  r.get("/metadata", async (req, res) => {
     const orgId = req.org!.id;
-    const rows = db
-      .prepare(
-        `SELECT org_id, folder_path, description, owner_actor, created_at, updated_at
-         FROM folder_metadata
-         WHERE org_id = ?
-         ORDER BY folder_path ASC`,
-      )
-      .all(orgId) as FolderMetadataRow[];
-    res.json({ folders: rows });
+    const folders = await req.storage.listFolderMetadata(orgId);
+    res.json({ folders });
   });
 
-  // GET /folders/metadata/:path — fetch one folder's metadata. The path
-  // arrives as a single param via Express's wildcard (we mount the route
-  // with a regex below).
-  r.get("/metadata/:path(*)", (req, res) => {
+  r.get("/metadata/:path(*)", async (req, res) => {
     const orgId = req.org!.id;
     const path = normalizePath(String(req.params.path ?? ""));
     if (!path) return badRequest(res, "path required");
-    const row = db
-      .prepare(
-        `SELECT org_id, folder_path, description, owner_actor, created_at, updated_at
-         FROM folder_metadata WHERE org_id = ? AND folder_path = ?`,
-      )
-      .get(orgId, path) as FolderMetadataRow | undefined;
-    if (!row) return notFound(res);
-    res.json({ folder: row });
+    const folder = await req.storage.getFolderMetadata(orgId, path);
+    if (!folder) return notFound(res);
+    res.json({ folder });
   });
 
-  // PUT /folders/metadata/:path — upsert. Owner-only.
-  r.put("/metadata/:path(*)", (req, res) => {
-    if (!isOwner(req)) {
-      return forbidden(res, "owner only");
-    }
+  r.put("/metadata/:path(*)", async (req, res) => {
+    if (!isOwner(req)) return forbidden(res, "owner only");
     const orgId = req.org!.id;
     const path = normalizePath(String(req.params.path ?? ""));
     if (!path) return badRequest(res, "path required");
 
     const body = (req.body ?? {}) as { description?: string; owner_actor?: string | null };
-    const description = typeof body.description === "string" ? body.description.trim() : null;
+    const description = typeof body.description === "string" ? body.description.trim() : undefined;
     const owner_actor = body.owner_actor === null
       ? null
       : typeof body.owner_actor === "string"
       ? body.owner_actor.trim() || null
       : undefined;
 
-    const nowIso = new Date().toISOString();
-    const existing = db
-      .prepare(`SELECT folder_path FROM folder_metadata WHERE org_id = ? AND folder_path = ?`)
-      .get(orgId, path);
-
-    if (existing) {
-      // Build dynamic update — only set fields the caller actually supplied
-      const updates: string[] = ["updated_at = ?"];
-      const params: unknown[] = [nowIso];
-      if (description !== null) {
-        updates.push("description = ?");
-        params.push(description);
-      }
-      if (owner_actor !== undefined) {
-        updates.push("owner_actor = ?");
-        params.push(owner_actor);
-      }
-      params.push(orgId, path);
-      db.prepare(
-        `UPDATE folder_metadata SET ${updates.join(", ")}
-         WHERE org_id = ? AND folder_path = ?`,
-      ).run(...params);
-    } else {
-      db.prepare(
-        `INSERT INTO folder_metadata
-           (org_id, folder_path, description, owner_actor, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(orgId, path, description, owner_actor ?? null, nowIso, nowIso);
-    }
-
+    const folder = await req.storage.upsertFolderMetadata(orgId, path, {
+      ...(description !== undefined ? { description } : {}),
+      ...(owner_actor !== undefined ? { owner_actor } : {}),
+    });
     bus.emit({
       event_id: `evt_${randomUUID()}`,
       event_type: "folder.metadata_changed",
       folder_path: path,
       author_id: req.auth!.uid,
-      created_at: nowIso,
+      created_at: new Date().toISOString(),
     });
-
-    const row = db
-      .prepare(
-        `SELECT org_id, folder_path, description, owner_actor, created_at, updated_at
-         FROM folder_metadata WHERE org_id = ? AND folder_path = ?`,
-      )
-      .get(orgId, path) as FolderMetadataRow;
-    res.json({ folder: row });
+    res.json({ folder });
   });
 
-  // DELETE /folders/metadata/:path — owner-only
-  r.delete("/metadata/:path(*)", (req, res) => {
-    if (!isOwner(req)) {
-      return forbidden(res, "owner only");
-    }
+  r.delete("/metadata/:path(*)", async (req, res) => {
+    if (!isOwner(req)) return forbidden(res, "owner only");
     const orgId = req.org!.id;
     const path = normalizePath(String(req.params.path ?? ""));
     if (!path) return badRequest(res, "path required");
 
-    const info = db
-      .prepare(`DELETE FROM folder_metadata WHERE org_id = ? AND folder_path = ?`)
-      .run(orgId, path);
-    if (info.changes === 0) return notFound(res);
+    const removed = await req.storage.deleteFolderMetadata(orgId, path);
+    if (!removed) return notFound(res);
 
     bus.emit({
       event_id: `evt_${randomUUID()}`,
@@ -155,7 +82,6 @@ export function foldersRouter(opts: { db: Database; bus: EventBus }): Router {
       author_id: req.auth!.uid,
       created_at: new Date().toISOString(),
     });
-
     res.json({ ok: true, removed_path: path });
   });
 

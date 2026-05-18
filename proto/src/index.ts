@@ -1,15 +1,12 @@
 #!/usr/bin/env node
-import { join } from "node:path";
-import { openDb } from "./db.js";
-import { BlobStore } from "./blobstore.js";
 import { EventBus } from "./events.js";
 import { makeServer } from "./server.js";
 import { startPeer } from "./peer.js";
 import { createMount, type Mount } from "./fuse/mount.js";
 import { makeAuthProvider } from "./auth/factory.js";
 import { makeOrgProvider } from "./org/factory.js";
+import { makeStorageProvider } from "./storage/factory.js";
 
-const ROOT = process.env.RCOM_ROOT ?? join(process.cwd(), ".rcom");
 const PORT = Number(process.env.PORT ?? 7777);
 const PEER_URL = process.env.RCOM_PEER_URL;
 const PEER_ACTOR = process.env.RCOM_PEER_ACTOR;
@@ -19,17 +16,20 @@ const MOUNT_ACTOR = process.env.RCOM_FUSE_ACTOR ?? "fuse-user";
 const DEMO_ORG_ID = process.env.RCOM_DEMO_ORG_ID ?? "ws-demo-acme";
 const DEMO_CURATOR_UID = process.env.RCOM_DEMO_CURATOR_UID;
 
-const db = openDb(join(ROOT, "ctx.sqlite"));
-const blobs = new BlobStore(join(ROOT, "objects"));
 const bus = new EventBus();
 bus.setMaxListeners(256);
 
 const auth = makeAuthProvider();
 const org = makeOrgProvider();
 
+const storageRes = await makeStorageProvider(bus);
+console.log(`[rcom] storage backend: ${storageRes.kind}`);
+
 const app = makeServer({
-  db,
-  blobs,
+  storage: storageRes.provider,
+  storageKind: storageRes.kind,
+  db: storageRes.legacyDb,
+  blobs: storageRes.legacyBlobs,
   bus,
   auth,
   org,
@@ -42,30 +42,41 @@ const app = makeServer({
     port: PORT,
     peerUrl: PEER_URL,
     org: MOUNT_ORG,
-    // UI actor is independent from FUSE actor; keep default "ui-viewer"
   },
 });
 
 const server = app.listen(PORT, () => {
   console.log(`[rcom] daemon listening on http://localhost:${PORT}`);
-  console.log(`[rcom] store at ${ROOT}`);
 });
 
 let stopPeer: (() => void) | null = null;
-if (PEER_URL && PEER_ACTOR) {
-  startPeer({ db, blobs, bus }, { peerUrl: PEER_URL, actorId: PEER_ACTOR }).then((stop) => {
+// peer + fuse are SQLite-only (they need the local db + blob store).
+if (PEER_URL && PEER_ACTOR && storageRes.legacyDb && storageRes.legacyBlobs) {
+  startPeer(
+    { db: storageRes.legacyDb, blobs: storageRes.legacyBlobs, bus },
+    { peerUrl: PEER_URL, actorId: PEER_ACTOR },
+  ).then((stop) => {
     stopPeer = stop;
     console.log(`[rcom] peer client started -> ${PEER_URL}`);
   });
+} else if (PEER_URL && storageRes.kind === "mongo") {
+  console.log(`[rcom] peer sync disabled (SQLite-only feature); cloud daemon uses Change Streams instead [v2]`);
 }
 
 let mount: Mount | null = null;
-if (MOUNT) {
-  mount = createMount({ db, blobs, bus, cfg: { mountpoint: MOUNT, org: MOUNT_ORG, actorId: MOUNT_ACTOR } });
+if (MOUNT && storageRes.legacyDb && storageRes.legacyBlobs) {
+  mount = createMount({
+    db: storageRes.legacyDb,
+    blobs: storageRes.legacyBlobs,
+    bus,
+    cfg: { mountpoint: MOUNT, org: MOUNT_ORG, actorId: MOUNT_ACTOR },
+  });
   mount.fuse.mount((err) => {
     if (err) console.error("[fuse] mount failed:", err);
     else console.log(`[fuse] mounted at ${MOUNT} (org=${MOUNT_ORG}, actor=${MOUNT_ACTOR})`);
   });
+} else if (MOUNT && storageRes.kind === "mongo") {
+  console.log(`[rcom] FUSE mount disabled (SQLite-only feature in v1)`);
 }
 
 let shuttingDown = false;
@@ -76,27 +87,21 @@ const shutdown = () => {
   if (stopPeer) stopPeer();
   if (mount) mount.flushAll();
 
-  // SSE subscribers hold long-lived connections that keep server.close()
-  // hanging forever (and make systemd SIGKILL us after 90s, breaking
-  // deploys). Disconnect everyone immediately, then close.
   server.closeAllConnections();
 
-  const done = () => {
-    server.close(() => {
-      try { db.close(); } catch { /* ignore */ }
-      process.exit(0);
-    });
+  const done = async () => {
+    await storageRes.provider.close().catch(() => {});
+    if (storageRes.mongoClient) await storageRes.mongoClient.close().catch(() => {});
+    server.close(() => process.exit(0));
   };
   if (mount) {
     mount.fuse.unmount((err) => {
       if (err) console.error("[fuse] unmount:", err.message ?? err);
-      done();
+      void done();
     });
   } else {
-    done();
+    void done();
   }
-  // Belt-and-suspenders: forcibly exit after 3s no matter what, so a
-  // stuck handler can't keep systemd waiting and aborting the deploy.
   setTimeout(() => {
     console.log("[rcom] force-exit after grace period");
     process.exit(0);

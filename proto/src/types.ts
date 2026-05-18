@@ -37,7 +37,7 @@ export interface Version {
 
 export interface Actor {
   actor_id: string;
-  actor_type: "human" | "agent";
+  actor_type: "human" | "agent" | "operator";
   name: string;
   agent_class: string | null;
 }

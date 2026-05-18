@@ -14,10 +14,9 @@ declare global {
 export interface OrgMiddlewareOpts {
   provider: OrgProvider;
   /**
-   * SQLite connection. When provided, the middleware ensures workspace owners
-   * have an implicit `read,write` grant on `ctx://{org_id}/**` so they can
-   * actually use their own workspace without an admin first calling /permissions.
-   * Idempotent: uses INSERT OR IGNORE.
+   * Legacy SQLite handle, retained only for the no-storage-middleware path
+   * during incremental migration. The middleware now prefers req.storage.
+   * Will be removed once all callers route through the StorageProvider.
    */
   db?: Database;
   /**
@@ -36,38 +35,7 @@ export interface OrgMiddlewareOpts {
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export function orgMiddleware(opts: OrgMiddlewareOpts): RequestHandler {
-  const { provider, db, defaultOrgId, demoCuratorUid } = opts;
-
-  // Idempotent grant upsert. Used in three places:
-  //   - workspace owner gets read+write on ctx://{org_id}/**
-  //   - demo curator gets the same on demo orgs (so seeding scripts work)
-  //   - any auth user visiting a demo org gets a 'read'-only grant so the
-  //     artifact-level `can()` check returns true for everything in the demo
-  // Without #3, demo readers would see "0 artifacts" — middleware lets the
-  // request through, but every artifact gets filtered by the permission check.
-  const ensureGrant = (uid: string, orgId: string, ops: "read,write" | "read") => {
-    if (!db) return;
-    const pattern = `ctx://${orgId}/**`;
-    try {
-      // The grants table has no UNIQUE constraint, so we explicit-check first
-      // to avoid duplicate rows accumulating on every request.
-      const existing = db
-        .prepare(
-          `SELECT id FROM grants
-           WHERE actor_id = ? AND artifact_pattern = ? AND operations = ?`,
-        )
-        .get(uid, pattern, ops);
-      if (existing) return;
-      db.prepare(
-        `INSERT INTO grants (actor_id, agent_class, artifact_pattern, operations, created_at)
-         VALUES (?, NULL, ?, ?, ?)`,
-      ).run(uid, pattern, ops, new Date().toISOString());
-    } catch (e) {
-      // Don't fail the request if the upsert hits an integrity issue;
-      // surface for debugging but let the explicit `can` check decide.
-      console.warn(`[org-middleware] ensureGrant failed:`, e);
-    }
-  };
+  const { provider, defaultOrgId, demoCuratorUid } = opts;
 
   return async (req, res, next) => {
     const uid = req.auth?.uid;
@@ -129,15 +97,31 @@ export function orgMiddleware(opts: OrgMiddlewareOpts): RequestHandler {
         });
         return;
       }
-    } else if (!org.isDemo) {
-      const role = await provider.getMemberRole(uid, orgId);
-      if (role) {
-        ensureGrant(uid, orgId, "read,write");
-      }
-    } else if (uid === demoCuratorUid) {
-      ensureGrant(uid, orgId, "read,write");
     } else {
-      ensureGrant(uid, orgId, "read");
+      // Bootstrap the actor for this workspace on first sight. Idempotent.
+      // (Pre-storage-middleware this happened in auth; now that actors are
+      // workspace-scoped in the multi-tenant model, it has to happen here.)
+      try {
+        await req.storage.upsertActor(orgId, {
+          actor_id: uid,
+          actor_type: "human",
+          name: req.auth?.email ?? uid,
+          agent_class: null,
+        });
+      } catch (e) {
+        console.warn(`[org-middleware] upsertActor failed:`, (e as Error).message);
+      }
+
+      if (!org.isDemo) {
+        const role = await provider.getMemberRole(uid, orgId);
+        if (role) {
+          await req.storage.ensureGrant(uid && orgId ? orgId : orgId, uid, `ctx://${orgId}/**`, ["read", "write"]);
+        }
+      } else if (uid === demoCuratorUid) {
+        await req.storage.ensureGrant(orgId, uid, `ctx://${orgId}/**`, ["read", "write"]);
+      } else {
+        await req.storage.ensureGrant(orgId, uid, `ctx://${orgId}/**`, ["read"]);
+      }
     }
 
     req.org = org;

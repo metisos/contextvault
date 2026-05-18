@@ -14,24 +14,21 @@ declare global {
 
 export interface AuthMiddlewareOpts {
   provider: AuthProvider;
-  db: Database;
+  /** Legacy/optional; auth path now uses req.storage exclusively. */
+  db?: Database;
 }
 
-// Verifies the bearer token, populates req.auth, and lazily provisions an
-// `actors` row on first sight. Two paths based on the token prefix:
+// Verifies the bearer token and populates req.auth. Token prefix forks:
 //
 //   Bearer cv_*  → API-key path (verify hash against Firestore apiKeys;
-//                  project the key's grants into SQLite so can() finds them)
-//   Bearer ...   → Firebase path (verify ID token via AuthProvider; insert
-//                  a human actor row)
+//                  project the key's grants into req.storage so can() finds them)
+//   Bearer ...   → Firebase path (verify ID token via AuthProvider)
 //
 // In both cases req.auth.uid identifies the actor for the rest of the daemon.
+// Human-actor bootstrap is deferred to the org middleware (which knows the
+// workspace) — actors are workspace-scoped in the multi-tenant model.
 export function authMiddleware(opts: AuthMiddlewareOpts): RequestHandler {
-  const { provider, db } = opts;
-  const ensureHumanActor = db.prepare(
-    `INSERT OR IGNORE INTO actors (actor_id, actor_type, name, agent_class, created_at)
-     VALUES (?, 'human', ?, NULL, ?)`,
-  );
+  const { provider } = opts;
 
   return async (req, res, next) => {
     const bearer = req.header("authorization");
@@ -42,17 +39,23 @@ export function authMiddleware(opts: AuthMiddlewareOpts): RequestHandler {
         res.status(401).json({ error: "unauthorized", reason: "invalid or revoked api key" });
         return;
       }
-      // Project the key's declared grants into SQLite so the can() check
-      // sees them. Idempotent. Also upserts the actor row's display name +
-      // type from the api-key doc so the dashboard shows "Titan" instead of
-      // the raw actor_id.
-      projectGrants(
-        db,
-        result.identity.uid,
-        result.grants,
-        result.displayName,
-        result.memberType,
-      );
+      // Project the key's grants into the storage layer so can() sees them.
+      // Idempotent. orgId is known at this point — api keys are bound to a
+      // workspace at creation time.
+      if (result.identity.orgId) {
+        try {
+          await projectGrants(
+            req.storage,
+            result.identity.orgId,
+            result.identity.uid,
+            result.grants,
+            result.displayName,
+            result.memberType,
+          );
+        } catch (e) {
+          console.warn(`[auth] projectGrants failed:`, (e as Error).message);
+        }
+      }
       req.auth = result.identity;
       next();
       return;
@@ -63,7 +66,6 @@ export function authMiddleware(opts: AuthMiddlewareOpts): RequestHandler {
       res.status(401).json({ error: "unauthorized", reason: "valid bearer token required" });
       return;
     }
-    ensureHumanActor.run(identity.uid, identity.email ?? identity.uid, new Date().toISOString());
     req.auth = identity;
     next();
   };

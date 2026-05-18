@@ -5,8 +5,10 @@ import type { EventBus } from "../events.js";
 import type { ChangeEvent } from "../types.js";
 import { errorResponse, notImplemented } from "../lib/errors.js";
 
+// subscriptions only consumes the in-process EventBus; storage backend is irrelevant.
 export function subscriptionsRouter(opts: { db: Database; bus: EventBus }): Router {
   const { bus } = opts;
+  void opts.db; // legacy param, unused
   const r = Router();
 
   // Ephemeral one-shot stream. Persistent subscriptions = follow-on phase.

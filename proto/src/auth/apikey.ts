@@ -18,6 +18,8 @@ import admin from "firebase-admin";
 import { getFirestore, Firestore } from "firebase-admin/firestore";
 import type { Database } from "better-sqlite3";
 import type { AuthIdentity } from "./types.js";
+import type { StorageProvider } from "../storage/types.js";
+import type { Operation } from "../types.js";
 
 const PREFIX = "cv_";
 const CACHE_TTL_MS = 60_000;
@@ -166,25 +168,33 @@ async function touchLastUsed(hash: string, orgId?: string, keyId?: string): Prom
   }
 }
 
-// Project an API key's declared grants into the daemon's SQLite grants table
-// so the existing can() permission check finds them. Idempotent — only
-// inserts rows that don't already exist for this actor+pattern+ops.
+// Project an API key's declared grants into the storage layer so the
+// can() permission check finds them. Idempotent. Backend-agnostic — works
+// against SqliteStorageProvider or MongoStorageProvider identically.
 //
-// `displayName` and `memberType` come from the api-key Firestore doc and are
+// `displayName` + `memberType` come from the api-key Firestore doc and are
 // upserted into the actors row so the dashboard's /workers endpoint shows the
-// operator's real name (e.g. "Titan") and the right actor_type. Earlier
-// versions of this code stored `name = actor_id` and hardcoded `actor_type =
-// 'agent'`; the ON CONFLICT below repairs both for keys that pre-date this fix.
-export function projectGrants(
-  sqlite: Database,
+// operator's real name (e.g. "Titan") and the right actor_type.
+export async function projectGrants(
+  storage: StorageProvider,
+  workspaceId: string,
   actorId: string,
   grants: ApiKeyGrant[],
   displayName?: string | null,
   memberType: "agent" | "operator" = "agent",
-): void {
-  // The daemon's grants table stores operations as a comma-joined string
-  // (e.g. "read,write"). API keys list ops one-at-a-time per pattern; we
-  // group by pattern and merge ops to match.
+): Promise<void> {
+  const resolvedName = displayName && displayName.length > 0 ? displayName : actorId;
+
+  // Idempotent actor upsert — repairs name + type for keys seeded by older code.
+  await storage.upsertActor(workspaceId, {
+    actor_id: actorId,
+    actor_type: memberType,
+    name: resolvedName,
+    agent_class: null,
+  });
+
+  // Group ops by pattern (apiKeys store one op-per-grant; storage layer uses
+  // a comma-joined string per (actor, pattern)).
   const byPattern = new Map<string, Set<"read" | "write">>();
   for (const g of grants) {
     const set = byPattern.get(g.pattern) ?? new Set();
@@ -192,28 +202,37 @@ export function projectGrants(
     byPattern.set(g.pattern, set);
   }
 
-  // Ensure the actor exists with the correct name + type. Upsert so that
-  // rows seeded by the old code (name = actor_id, type = 'agent') get
-  // repaired on the next request from this key.
+  for (const [pattern, ops] of byPattern.entries()) {
+    const sorted = [...ops].sort() as Operation[];
+    await storage.ensureGrant(workspaceId, actorId, pattern, sorted);
+  }
+}
+
+/** Deprecated SQLite-specific variant kept only for any not-yet-refactored callers. */
+export function projectGrantsLegacySqlite(
+  sqlite: Database,
+  actorId: string,
+  grants: ApiKeyGrant[],
+  displayName?: string | null,
+  memberType: "agent" | "operator" = "agent",
+): void {
+  const byPattern = new Map<string, Set<"read" | "write">>();
+  for (const g of grants) {
+    const set = byPattern.get(g.pattern) ?? new Set();
+    set.add(g.op);
+    byPattern.set(g.pattern, set);
+  }
   const nowIso = new Date().toISOString();
   const resolvedName = displayName && displayName.length > 0 ? displayName : actorId;
   sqlite
     .prepare(
       `INSERT INTO actors (actor_id, actor_type, name, agent_class, created_at)
        VALUES (?, ?, ?, NULL, ?)
-       ON CONFLICT(actor_id) DO UPDATE SET
-         name = excluded.name,
-         actor_type = excluded.actor_type`,
+       ON CONFLICT(actor_id) DO UPDATE SET name = excluded.name, actor_type = excluded.actor_type`,
     )
     .run(actorId, memberType, resolvedName, nowIso);
-
-  const check = sqlite.prepare(
-    `SELECT id FROM grants WHERE actor_id = ? AND artifact_pattern = ? AND operations = ?`,
-  );
-  const insert = sqlite.prepare(
-    `INSERT INTO grants (actor_id, agent_class, artifact_pattern, operations, created_at)
-     VALUES (?, NULL, ?, ?, ?)`,
-  );
+  const check = sqlite.prepare(`SELECT id FROM grants WHERE actor_id = ? AND artifact_pattern = ? AND operations = ?`);
+  const insert = sqlite.prepare(`INSERT INTO grants (actor_id, agent_class, artifact_pattern, operations, created_at) VALUES (?, NULL, ?, ?, ?)`);
   const now = new Date().toISOString();
   for (const [pattern, ops] of byPattern.entries()) {
     const opsStr = [...ops].sort().join(",");

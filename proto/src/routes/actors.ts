@@ -1,16 +1,24 @@
 import { Router } from "express";
 import type { Database } from "better-sqlite3";
 import { badRequest, conflict, notFound } from "../lib/errors.js";
+import type { Actor } from "../types.js";
 
 const ACTOR_TYPES = new Set(["human", "agent", "operator"]);
-const ACTOR_COLUMNS = "actor_id, actor_type, name, agent_class, description, watch_pattern, last_seen_at, created_at";
 
-export function actorsRouter(opts: { db: Database }): Router {
-  const { db } = opts;
+// Actors are workspace-scoped in the multi-tenant model. These endpoints
+// require X-Org-Id (or ?org_id=) — the dashboard always provides one.
+function workspaceFrom(req: { query: { org_id?: unknown }; header(name: string): string | undefined }): string | null {
+  const fromQ = req.query.org_id ? String(req.query.org_id) : undefined;
+  return fromQ ?? req.header("x-org-id") ?? null;
+}
+
+export function actorsRouter(_opts: { db: Database }): Router {
   const r = Router();
 
-  r.post("/", (req, res) => {
-    const { actor_id, actor_type, name, agent_class, description, watch_pattern } = req.body ?? {};
+  r.post("/", async (req, res) => {
+    const orgId = workspaceFrom(req);
+    if (!orgId) return badRequest(res, "X-Org-Id header (or ?org_id=) required");
+    const { actor_id, actor_type, name, agent_class, watch_pattern } = req.body ?? {};
     if (!actor_id || !actor_type || !name) {
       return badRequest(res, "actor_id, actor_type, name required");
     }
@@ -23,59 +31,44 @@ export function actorsRouter(opts: { db: Database }): Router {
     if (actor_type === "operator" && !watch_pattern) {
       return badRequest(res, "watch_pattern required for operator actors");
     }
-    try {
-      db.prepare(
-        `INSERT INTO actors (actor_id, actor_type, name, agent_class, description, watch_pattern, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        actor_id,
-        actor_type,
-        name,
-        agent_class ?? null,
-        description ?? null,
-        watch_pattern ?? null,
-        new Date().toISOString(),
-      );
-    } catch (e: any) {
-      if (String(e.message).includes("UNIQUE")) {
-        return conflict(res, "actor already exists");
-      }
-      throw e;
-    }
-    res.status(201).json({
+    const existing = await req.storage.getActor(orgId, actor_id);
+    if (existing) return conflict(res, "actor already exists");
+    const actor: Actor = {
       actor_id,
       actor_type,
       name,
       agent_class: agent_class ?? null,
-      description: description ?? null,
-      watch_pattern: watch_pattern ?? null,
-    });
+    };
+    await req.storage.upsertActor(orgId, actor);
+    res.status(201).json(actor);
   });
 
-  r.get("/", (_req, res) => {
-    const rows = db.prepare(`SELECT ${ACTOR_COLUMNS} FROM actors`).all();
-    res.json({ actors: rows });
+  r.get("/", async (req, res) => {
+    const orgId = workspaceFrom(req);
+    if (!orgId) return badRequest(res, "X-Org-Id header (or ?org_id=) required");
+    const actors = await req.storage.listActors(orgId);
+    res.json({ actors });
   });
 
-  // Heartbeat: operators ping this on a 30s cadence so the dashboard can show online status.
-  // Path is `/:actor_id/heartbeat` — Express matches the literal segment first,
-  // so this won't be shadowed by `/:actor_id`.
-  r.post("/:actor_id/heartbeat", (req, res) => {
+  r.post("/:actor_id/heartbeat", async (req, res) => {
+    const orgId = workspaceFrom(req);
+    if (!orgId) return badRequest(res, "X-Org-Id header (or ?org_id=) required");
     const id = req.params.actor_id;
-    const actor = db.prepare(`SELECT actor_type FROM actors WHERE actor_id = ?`).get(id) as { actor_type: string } | undefined;
+    const actor = await req.storage.getActor(orgId, id);
     if (!actor) return notFound(res);
     if (actor.actor_type !== "operator") {
       return badRequest(res, "heartbeat is only for operators");
     }
-    const now = new Date().toISOString();
-    db.prepare(`UPDATE actors SET last_seen_at = ? WHERE actor_id = ?`).run(now, id);
-    res.json({ actor_id: id, last_seen_at: now });
+    await req.storage.heartbeatActor(orgId, id);
+    res.json({ actor_id: id, last_seen_at: new Date().toISOString() });
   });
 
-  r.get("/:actor_id", (req, res) => {
-    const row = db.prepare(`SELECT ${ACTOR_COLUMNS} FROM actors WHERE actor_id = ?`).get(req.params.actor_id);
-    if (!row) return notFound(res);
-    res.json(row);
+  r.get("/:actor_id", async (req, res) => {
+    const orgId = workspaceFrom(req);
+    if (!orgId) return badRequest(res, "X-Org-Id header (or ?org_id=) required");
+    const actor = await req.storage.getActor(orgId, req.params.actor_id);
+    if (!actor) return notFound(res);
+    res.json(actor);
   });
 
   return r;

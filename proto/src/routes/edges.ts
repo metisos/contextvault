@@ -1,21 +1,21 @@
-// §6 draft: typed edges as first-class records.
-// Spec: drafts/spec_edges_addition.md
+// §6: typed edges as first-class records. Backed by req.storage.
 import { Router } from "express";
 import type { Database } from "better-sqlite3";
-import { randomUUID } from "node:crypto";
-import { can } from "../permissions.js";
 import type { EventBus } from "../events.js";
 import { uriBelongsToOrg } from "../middleware/org.js";
 import { badRequest, errorResponse, forbidden, notFound } from "../lib/errors.js";
+import type { Edge } from "../types.js";
+import type { Request, Response } from "express";
 
-function rejectIfWrongOrg(req: any, res: any, ...uris: string[]): boolean {
+function rejectIfWrongOrg(req: Request, res: Response, ...uris: string[]): boolean {
+  const orgId = req.org!.id;
   for (const uri of uris) {
-    if (!uriBelongsToOrg(uri, req.org.id)) {
+    if (!uriBelongsToOrg(uri, orgId)) {
       errorResponse(res, {
         code: "uri_org_mismatch",
-        message: `uri must start with ctx://${req.org.id}/ — got ${uri}`,
+        message: `uri must start with ctx://${orgId}/ — got ${uri}`,
         status: 400,
-        context: { org_id: req.org.id, uri },
+        context: { org_id: orgId, uri },
       });
       return true;
     }
@@ -23,185 +23,99 @@ function rejectIfWrongOrg(req: any, res: any, ...uris: string[]): boolean {
   return false;
 }
 
-interface EdgeRow {
-  source_uri: string;
-  target_uri: string;
-  edge_type: string;
-  author_id: string;
-  summary: string | null;
-  created_at: string;
-}
-
-export function edgesRouter(opts: { db: Database; bus: EventBus }): Router {
-  const { db, bus } = opts;
+export function edgesRouter(_opts: { db: Database; bus: EventBus }): Router {
   const r = Router();
 
-  r.post("/", (req, res) => {
+  r.post("/", async (req, res) => {
     const actorId = req.auth!.uid;
+    const orgId = req.org!.id;
     const { source_uri, target_uri, edge_type, summary } = req.body ?? {};
     if (!source_uri || !target_uri || !edge_type) {
       return badRequest(res, "source_uri, target_uri, edge_type required");
     }
     if (rejectIfWrongOrg(req, res, source_uri, target_uri)) return;
-    const d = can({ db }, actorId, source_uri, "write");
+
+    const d = await req.storage.can(orgId, actorId, source_uri, "write");
     if (!d.allowed) return forbidden(res, d.reason);
 
-    const nowIso = new Date().toISOString();
-    db.prepare(
-      `INSERT OR IGNORE INTO edges (source_uri, edge_type, target_uri, author_id, summary, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(source_uri, edge_type, target_uri, actorId, summary ?? null, nowIso);
-    db.prepare(
-      `INSERT INTO provenance (actor_id, operation, artifact_uri, created_at)
-       VALUES (?, 'edge_write', ?, ?)`,
-    ).run(actorId, source_uri, nowIso);
-
-    bus.emit({
-      event_id: `evt_${randomUUID()}`,
-      event_type: "edge.created",
-      source_uri,
-      target_uri,
-      edge_type,
-      author_id: actorId,
-      created_at: nowIso,
+    const now = new Date().toISOString();
+    const edge: Edge = {
+      source_uri, target_uri, edge_type,
+      author_id: actorId, summary: summary ?? null, created_at: now,
+    };
+    await req.storage.createEdge(orgId, edge);
+    await req.storage.recordProvenance(orgId, {
+      actor_id: actorId, operation: "edge_write", artifact_uri: source_uri, version: null, downstream_uri: null,
     });
-
-    res.status(201).json({
-      edge: { source_uri, target_uri, edge_type, author_id: actorId, summary: summary ?? null, created_at: nowIso },
-    });
+    res.status(201).json({ edge });
   });
 
-  r.delete("/", (req, res) => {
+  r.delete("/", async (req, res) => {
     const actorId = req.auth!.uid;
+    const orgId = req.org!.id;
     const source = String(req.query.source ?? "");
     const target = String(req.query.target ?? "");
     const type = String(req.query.type ?? "");
-    if (!source || !target || !type) {
-      return badRequest(res, "source, target, type required");
-    }
+    if (!source || !target || !type) return badRequest(res, "source, target, type required");
     if (rejectIfWrongOrg(req, res, source, target)) return;
-    const d = can({ db }, actorId, source, "write");
+
+    const d = await req.storage.can(orgId, actorId, source, "write");
     if (!d.allowed) return forbidden(res, d.reason);
 
-    const info = db
-      .prepare(`DELETE FROM edges WHERE source_uri = ? AND edge_type = ? AND target_uri = ?`)
-      .run(source, type, target);
-    if (info.changes === 0) return notFound(res);
-
-    const nowIso = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO provenance (actor_id, operation, artifact_uri, created_at)
-       VALUES (?, 'edge_write', ?, ?)`,
-    ).run(actorId, source, nowIso);
-
-    bus.emit({
-      event_id: `evt_${randomUUID()}`,
-      event_type: "edge.removed",
-      source_uri: source,
-      target_uri: target,
-      edge_type: type,
-      author_id: actorId,
-      created_at: nowIso,
+    await req.storage.deleteEdge(orgId, source, type, target);
+    await req.storage.recordProvenance(orgId, {
+      actor_id: actorId, operation: "edge_write", artifact_uri: source, version: null, downstream_uri: null,
     });
-
     res.json({ removed: true });
   });
 
-  // GET /edges?source= or ?target= (optional &type= filter)
-  r.get("/", (req, res) => {
-    const actorId = req.auth!.uid;
-    const source = req.query.source ? String(req.query.source) : null;
-    const target = req.query.target ? String(req.query.target) : null;
-    const type = req.query.type ? String(req.query.type) : null;
-    if (!source && !target) {
-      return badRequest(res, "source or target required");
-    }
-    if (source && rejectIfWrongOrg(req, res, source)) return;
-    if (target && rejectIfWrongOrg(req, res, target)) return;
-
-    let rows: EdgeRow[];
-    if (source) {
-      // Outbound: actor needs read on source
-      const d = can({ db }, actorId, source, "read");
-      if (!d.allowed) return forbidden(res, d.reason);
-      rows = type
-        ? (db.prepare(`SELECT * FROM edges WHERE source_uri = ? AND edge_type = ?`).all(source, type) as EdgeRow[])
-        : (db.prepare(`SELECT * FROM edges WHERE source_uri = ?`).all(source) as EdgeRow[]);
-      // Filter out rows where actor can't read target (spec §6.3)
-      rows = rows.filter((e) => can({ db }, actorId, e.target_uri, "read").allowed);
-    } else {
-      // Inbound: actor needs read on target
-      const d = can({ db }, actorId, target!, "read");
-      if (!d.allowed) return forbidden(res, d.reason);
-      rows = type
-        ? (db.prepare(`SELECT * FROM edges WHERE target_uri = ? AND edge_type = ?`).all(target, type) as EdgeRow[])
-        : (db.prepare(`SELECT * FROM edges WHERE target_uri = ?`).all(target) as EdgeRow[]);
-      rows = rows.filter((e) => can({ db }, actorId, e.source_uri, "read").allowed);
-    }
-
-    res.json({ edges: rows });
-  });
-
   // GET /edges/all — every edge in this org the actor can read on both endpoints.
-  // Pagination: ?limit (default 200, max 1000) + ?cursor (rowid).
-  r.get("/all", (req, res) => {
+  // Define BEFORE GET / so the literal "/all" path matches first.
+  r.get("/all", async (req, res) => {
     const actorId = req.auth!.uid;
     const orgId = req.org!.id;
     const limit = Math.min(Math.max(1, Number(req.query.limit ?? 200)), 1000);
-    const cursor = req.query.cursor != null ? Number(req.query.cursor) : 0;
-    const prefix = `ctx://${orgId}/`;
-    // SELECT one extra row to detect "has more" without a separate count.
-    const rows = db
-      .prepare(
-        `SELECT rowid, source_uri, target_uri, edge_type, author_id, summary, created_at
-         FROM edges
-         WHERE rowid > ? AND source_uri LIKE ? AND target_uri LIKE ?
-         ORDER BY rowid ASC
-         LIMIT ?`,
-      )
-      .all(cursor, prefix + "%", prefix + "%", limit + 1) as Array<EdgeRow & { rowid: number }>;
-    const visible = rows
-      .slice(0, limit)
-      .filter(
-        (e) =>
-          can({ db }, actorId, e.source_uri, "read").allowed &&
-          can({ db }, actorId, e.target_uri, "read").allowed,
-      );
-    const nextCursor = rows.length > limit ? rows[limit - 1].rowid : null;
-    res.json({
-      edges: visible.map(({ rowid: _r, ...e }) => e),
-      next_cursor: nextCursor,
-    });
+    const cursor = req.query.cursor != null ? String(req.query.cursor) : null;
+    const { edges, nextCursor } = await req.storage.listAllEdges(orgId, { limit: limit + 1, cursor });
+
+    const visible: Edge[] = [];
+    for (const e of edges.slice(0, limit)) {
+      const okS = await req.storage.can(orgId, actorId, e.source_uri, "read");
+      if (!okS.allowed) continue;
+      const okT = await req.storage.can(orgId, actorId, e.target_uri, "read");
+      if (!okT.allowed) continue;
+      visible.push(e);
+    }
+    res.json({ edges: visible, next_cursor: nextCursor });
   });
 
   // GET /edges/neighbors?uri=&hops=
-  r.get("/neighbors", (req, res) => {
+  r.get("/neighbors", async (req, res) => {
     const actorId = req.auth!.uid;
+    const orgId = req.org!.id;
     const uri = String(req.query.uri ?? "");
     const hops = Math.min(Math.max(1, Number(req.query.hops ?? 1)), 3);
     if (!uri) return badRequest(res, "uri required");
     if (rejectIfWrongOrg(req, res, uri)) return;
-    if (!can({ db }, actorId, uri, "read").allowed) {
-      return forbidden(res, "no read on start uri");
-    }
+    const start = await req.storage.can(orgId, actorId, uri, "read");
+    if (!start.allowed) return forbidden(res, "no read on start uri");
 
     const visited = new Set<string>([uri]);
     let frontier = [uri];
-    const collected: EdgeRow[] = [];
+    const collected: Edge[] = [];
     const cap = 256;
 
     for (let h = 0; h < hops && collected.length < cap; h++) {
       const next: string[] = [];
       for (const u of frontier) {
-        const outs = db.prepare(`SELECT * FROM edges WHERE source_uri = ?`).all(u) as EdgeRow[];
-        const ins = db.prepare(`SELECT * FROM edges WHERE target_uri = ?`).all(u) as EdgeRow[];
+        const outs = await req.storage.getOutgoingEdges(orgId, u);
+        const ins = await req.storage.getIncomingEdges(orgId, u);
         for (const e of [...outs, ...ins]) {
           if (collected.length >= cap) break;
-          if (
-            !can({ db }, actorId, e.source_uri, "read").allowed ||
-            !can({ db }, actorId, e.target_uri, "read").allowed
-          )
-            continue;
+          const okS = await req.storage.can(orgId, actorId, e.source_uri, "read");
+          if (!okS.allowed) continue;
+          const okT = await req.storage.can(orgId, actorId, e.target_uri, "read");
+          if (!okT.allowed) continue;
           collected.push(e);
           const other = e.source_uri === u ? e.target_uri : e.source_uri;
           if (!visited.has(other)) {
@@ -214,6 +128,48 @@ export function edgesRouter(opts: { db: Database; bus: EventBus }): Router {
     }
 
     res.json({ uri, hops, edges: collected, truncated: collected.length >= cap });
+  });
+
+  // GET /edges?source= or ?target=  (optional &type=)
+  r.get("/", async (req, res) => {
+    const actorId = req.auth!.uid;
+    const orgId = req.org!.id;
+    const source = req.query.source ? String(req.query.source) : null;
+    const target = req.query.target ? String(req.query.target) : null;
+    const type = req.query.type ? String(req.query.type) : null;
+    if (!source && !target) return badRequest(res, "source or target required");
+    if (source && rejectIfWrongOrg(req, res, source)) return;
+    if (target && rejectIfWrongOrg(req, res, target)) return;
+
+    let rows: Edge[];
+    if (source) {
+      const d = await req.storage.can(orgId, actorId, source, "read");
+      if (!d.allowed) return forbidden(res, d.reason);
+      rows = await req.storage.getOutgoingEdges(orgId, source);
+      if (type) rows = rows.filter((e) => e.edge_type === type);
+      // Filter out rows where actor can't read target (spec §6.3)
+      const filtered: Edge[] = [];
+      for (const e of rows) {
+        const ok = await req.storage.can(orgId, actorId, e.target_uri, "read");
+        if (ok.allowed) filtered.push(e);
+      }
+      rows = filtered;
+    } else {
+      const d = await req.storage.can(orgId, actorId, target!, "read");
+      if (!d.allowed) return forbidden(res, d.reason);
+      rows = await req.storage.getIncomingEdges(orgId, target!);
+      if (type) rows = rows.filter((e) => e.edge_type === type);
+      const filtered: Edge[] = [];
+      for (const e of rows) {
+        const ok = await req.storage.can(orgId, actorId, e.source_uri, "read");
+        if (ok.allowed) filtered.push(e);
+      }
+      rows = filtered;
+    }
+    // notFound semantics: if there are zero edges but the endpoint exists,
+    // return empty array (not 404 — that's only for resource-not-found).
+    void notFound;
+    res.json({ edges: rows });
   });
 
   return r;

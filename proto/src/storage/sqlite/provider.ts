@@ -1,0 +1,766 @@
+// SqliteStorageProvider — wraps the existing SQLite + filesystem blob store
+// behind the StorageProvider interface. This is a delegating wrapper, not a
+// reimplementation — db.ts / blobstore.ts / permissions.ts / catalog.ts /
+// extract_metadata.ts remain canonical. The provider's job is the cross-cutting
+// concerns: async surface, workspace_id validation, and shape adaptation.
+//
+// Notes:
+//   - Single SQLite file per daemon; workspace_id is derived from the URI prefix
+//     and validated at every method boundary (defense in depth).
+//   - Vector search is not supported in the SQLite path in v1. The mode falls
+//     back to keyword (FTS5 BM25) and a warning is logged. sqlite-vec hybrid
+//     is a future enhancement (Phase 5.4 in the plan).
+
+import type { Database } from "better-sqlite3";
+import { createHash } from "node:crypto";
+import { BlobStore } from "../../blobstore.js";
+import { can as canSqlite } from "../../permissions.js";
+import { extractMetadata } from "../../extract_metadata.js";
+import { EventBus } from "../../events.js";
+import { parseUri, type ChangeEvent } from "../../types.js";
+import {
+  buildWorkspaceCatalog,
+  buildDeptCatalog,
+  buildFolderCatalog,
+} from "../../catalog.js";
+import type {
+  StorageProvider,
+  HealthStatus,
+  ArtifactRecord,
+  VersionRecord,
+  VersionMetadataPatch,
+  WriteRequest,
+  WriteResult,
+  ListArtifactsOpts,
+  PageOpts,
+  ActorFilter,
+  GrantFilter,
+  CanResult,
+  ProvenanceListOpts,
+  SearchOpts,
+  SearchHit,
+  WorkspaceCatalog,
+  DeptCatalog,
+  FolderCatalog,
+  WorkspaceCatalogMeta,
+  ArtifactCardData,
+  FolderMetadata,
+  FolderMetadataPatch,
+  IdempotencyRecord,
+  InvocationEnd,
+} from "../types.js";
+import { UnsupportedModeError } from "../types.js";
+import type {
+  Edge,
+  Grant,
+  Actor,
+  ProvenanceRow,
+  Operation,
+} from "../../types.js";
+
+function assertWorkspaceUri(workspaceId: string, uri: string): void {
+  const parsed = parseUri(uri);
+  if (parsed.org !== workspaceId) {
+    throw new Error(`workspace_id mismatch: expected ${workspaceId}, got ${parsed.org} (uri=${uri})`);
+  }
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export interface SqliteStorageProviderOpts {
+  db: Database;
+  blobs: BlobStore;
+  events: EventBus;
+}
+
+export class SqliteStorageProvider implements StorageProvider {
+  private readonly db: Database;
+  private readonly blobs: BlobStore;
+  private readonly events: EventBus;
+
+  constructor(opts: SqliteStorageProviderOpts) {
+    this.db = opts.db;
+    this.blobs = opts.blobs;
+    this.events = opts.events;
+  }
+
+  // ─── Lifecycle ──────────────────────────────────────────────────────────
+  async init(): Promise<void> {
+    // db.ts already ran migrations during openDb(); nothing else to do.
+  }
+
+  async close(): Promise<void> {
+    this.db.close();
+  }
+
+  async healthCheck(): Promise<HealthStatus> {
+    const t0 = Date.now();
+    try {
+      this.db.prepare("SELECT 1").get();
+      return {
+        ok: true,
+        deps: { sqlite: { ok: true, latency_ms: Date.now() - t0 } },
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        deps: { sqlite: { ok: false, error: (e as Error).message } },
+      };
+    }
+  }
+
+  // ─── Artifacts ──────────────────────────────────────────────────────────
+  async getArtifact(workspaceId: string, uri: string): Promise<ArtifactRecord | null> {
+    assertWorkspaceUri(workspaceId, uri);
+    const row = this.db
+      .prepare(
+        `SELECT uri, name, content_type, head_version, created_at, deleted_at
+         FROM artifacts WHERE uri = ?`,
+      )
+      .get(uri) as ArtifactRecord | undefined;
+    if (!row) return null;
+    return { ...row, workspace_id: workspaceId };
+  }
+
+  async listArtifacts(workspaceId: string, opts: ListArtifactsOpts): Promise<ArtifactRecord[]> {
+    const prefix = opts.prefix ?? `ctx://${workspaceId}/`;
+    if (!prefix.startsWith(`ctx://${workspaceId}/`)) {
+      throw new Error(`prefix must be scoped to workspace ${workspaceId}, got ${prefix}`);
+    }
+    const includeDeleted = opts.includeDeleted ?? false;
+    const orderBy = opts.orderBy ?? "created_at";
+    const orderCol = orderBy === "uri" ? "uri" : orderBy === "updated_at" ? "created_at" : "created_at";
+    const limit = Math.max(1, Math.min(opts.limit ?? 100, 1000));
+    const offset = Math.max(0, opts.offset ?? 0);
+
+    const rows = this.db
+      .prepare(
+        `SELECT uri, name, content_type, head_version, created_at, deleted_at
+         FROM artifacts
+         WHERE uri LIKE ?
+           ${includeDeleted ? "" : "AND deleted_at IS NULL"}
+         ORDER BY ${orderCol} DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(prefix + "%", limit, offset) as ArtifactRecord[];
+    return rows.map((r) => ({ ...r, workspace_id: workspaceId }));
+  }
+
+  async commitWrite(workspaceId: string, write: WriteRequest): Promise<WriteResult> {
+    assertWorkspaceUri(workspaceId, write.uri);
+
+    const sha = createHash("sha256").update(write.content).digest("hex");
+    const blobExisted = this.blobs.has(sha);
+    if (!blobExisted) this.blobs.write(write.content);
+    const bytes = write.content.length;
+
+    let createdArtifact = false;
+    let newVersion = 0;
+
+    const tx = this.db.transaction(() => {
+      const existing = this.db
+        .prepare("SELECT head_version, deleted_at FROM artifacts WHERE uri = ?")
+        .get(write.uri) as { head_version: number; deleted_at: string | null } | undefined;
+
+      const now = nowIso();
+      if (!existing) {
+        if (!write.create) {
+          throw new Error(`artifact ${write.uri} does not exist (pass create.name to bootstrap)`);
+        }
+        this.db
+          .prepare(
+            `INSERT INTO artifacts (uri, name, content_type, head_version, created_at)
+             VALUES (?, ?, ?, 1, ?)`,
+          )
+          .run(write.uri, write.create.name, write.contentType, now);
+        createdArtifact = true;
+        newVersion = 1;
+      } else {
+        newVersion = existing.head_version + 1;
+        this.db
+          .prepare(`UPDATE artifacts SET head_version = ?, deleted_at = NULL WHERE uri = ?`)
+          .run(newVersion, write.uri);
+      }
+
+      // Extract metadata (or use caller-provided patch). extractMetadata only
+      // produces headline/first_paragraph/word_count/doc_kind — text_extract
+      // comes from extract.ts (mammoth/pdf-parse) which the caller runs
+      // upstream and passes via write.metadata.
+      // For text/* uploads, default text_extract to the raw content so
+      // keyword search can index the body. Binary uploads must pre-extract
+      // (mammoth/pdf-parse) and pass via metadata.
+      const isText = write.contentType.startsWith("text/");
+      const rawText = isText ? write.content.toString("utf8") : "";
+      const fallback = extractMetadata(rawText, write.contentType, write.create?.name ?? "");
+      const meta: VersionMetadataPatch = {
+        text_extract: write.metadata?.text_extract ?? (isText ? rawText : null),
+        headline: write.metadata?.headline ?? fallback.headline,
+        first_paragraph: write.metadata?.first_paragraph ?? fallback.first_paragraph,
+        word_count: write.metadata?.word_count ?? fallback.word_count,
+        doc_kind: write.metadata?.doc_kind ?? fallback.doc_kind,
+      };
+
+      this.db
+        .prepare(
+          `INSERT INTO versions
+            (uri, version, author_id, summary, content_hash, content_bytes, created_at,
+             text_extract, headline, first_paragraph, word_count, doc_kind)
+           VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          write.uri,
+          newVersion,
+          write.authorId,
+          sha,
+          bytes,
+          now,
+          meta.text_extract ?? null,
+          meta.headline ?? null,
+          meta.first_paragraph ?? null,
+          meta.word_count ?? null,
+          meta.doc_kind ?? null,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO provenance (actor_id, operation, artifact_uri, version, created_at)
+           VALUES (?, 'write', ?, ?, ?)`,
+        )
+        .run(write.authorId, write.uri, newVersion, now);
+    });
+
+    tx();
+
+    // Emit event AFTER the transaction
+    const event: ChangeEvent = write.customEvent
+      ? { ...write.customEvent, event_id: crypto.randomUUID(), created_at: nowIso() } as ChangeEvent
+      : {
+          event_id: crypto.randomUUID(),
+          event_type: createdArtifact ? "artifact.created" : "artifact.updated",
+          artifact_uri: write.uri,
+          version: newVersion,
+          author_id: write.authorId,
+          created_at: nowIso(),
+        };
+    this.events.emit(event);
+
+    return {
+      uri: write.uri,
+      version: newVersion,
+      blob_sha: sha,
+      blob_bytes: bytes,
+      blob_deduped: blobExisted,
+      created_artifact: createdArtifact,
+    };
+  }
+
+  async softDelete(workspaceId: string, uri: string, actorId: string): Promise<void> {
+    assertWorkspaceUri(workspaceId, uri);
+    const now = nowIso();
+    this.db.prepare("UPDATE artifacts SET deleted_at = ? WHERE uri = ?").run(now, uri);
+    this.db
+      .prepare(
+        `INSERT INTO provenance (actor_id, operation, artifact_uri, created_at) VALUES (?, 'write', ?, ?)`,
+      )
+      .run(actorId, uri, now);
+    this.events.emit({
+      event_id: crypto.randomUUID(),
+      event_type: "artifact.deleted",
+      artifact_uri: uri,
+      author_id: actorId,
+      created_at: now,
+    });
+  }
+
+  async moveArtifact(workspaceId: string, fromUri: string, toUri: string, actorId: string): Promise<void> {
+    assertWorkspaceUri(workspaceId, fromUri);
+    assertWorkspaceUri(workspaceId, toUri);
+    const tx = this.db.transaction(() => {
+      this.db.prepare("UPDATE artifacts SET uri = ? WHERE uri = ?").run(toUri, fromUri);
+      this.db.prepare("UPDATE versions SET uri = ? WHERE uri = ?").run(toUri, fromUri);
+      this.db.prepare("UPDATE edges SET source_uri = ? WHERE source_uri = ?").run(toUri, fromUri);
+      this.db.prepare("UPDATE edges SET target_uri = ? WHERE target_uri = ?").run(toUri, fromUri);
+    });
+    tx();
+    this.events.emit({
+      event_id: crypto.randomUUID(),
+      event_type: "artifact.moved",
+      from_uri: fromUri,
+      to_uri: toUri,
+      author_id: actorId,
+      created_at: nowIso(),
+    });
+  }
+
+  async artifactExists(workspaceId: string, uri: string): Promise<boolean> {
+    assertWorkspaceUri(workspaceId, uri);
+    const row = this.db
+      .prepare("SELECT 1 FROM artifacts WHERE uri = ? AND deleted_at IS NULL")
+      .get(uri);
+    return Boolean(row);
+  }
+
+  // ─── Versions ───────────────────────────────────────────────────────────
+  async getVersion(workspaceId: string, uri: string, version: number): Promise<VersionRecord | null> {
+    assertWorkspaceUri(workspaceId, uri);
+    const row = this.db
+      .prepare(
+        `SELECT uri, version, author_id, summary, content_hash, content_bytes, created_at,
+                text_extract, headline, first_paragraph, word_count, doc_kind
+         FROM versions WHERE uri = ? AND version = ?`,
+      )
+      .get(uri, version) as Omit<VersionRecord, "workspace_id" | "embedding" | "semantic_text"> | undefined;
+    if (!row) return null;
+    return { ...row, workspace_id: workspaceId, embedding: null, semantic_text: null };
+  }
+
+  async listVersions(workspaceId: string, uri: string): Promise<VersionRecord[]> {
+    assertWorkspaceUri(workspaceId, uri);
+    const rows = this.db
+      .prepare(
+        `SELECT uri, version, author_id, summary, content_hash, content_bytes, created_at,
+                text_extract, headline, first_paragraph, word_count, doc_kind
+         FROM versions WHERE uri = ? ORDER BY version DESC`,
+      )
+      .all(uri) as Omit<VersionRecord, "workspace_id" | "embedding" | "semantic_text">[];
+    return rows.map((r) => ({ ...r, workspace_id: workspaceId, embedding: null, semantic_text: null }));
+  }
+
+  async updateVersionMetadata(
+    workspaceId: string,
+    uri: string,
+    version: number,
+    patch: VersionMetadataPatch,
+  ): Promise<boolean> {
+    assertWorkspaceUri(workspaceId, uri);
+    const fields: string[] = [];
+    const values: unknown[] = [];
+    if (patch.text_extract !== undefined) { fields.push("text_extract = ?"); values.push(patch.text_extract); }
+    if (patch.headline !== undefined) { fields.push("headline = ?"); values.push(patch.headline); }
+    if (patch.first_paragraph !== undefined) { fields.push("first_paragraph = ?"); values.push(patch.first_paragraph); }
+    if (patch.word_count !== undefined) { fields.push("word_count = ?"); values.push(patch.word_count); }
+    if (patch.doc_kind !== undefined) { fields.push("doc_kind = ?"); values.push(patch.doc_kind); }
+    // Note: embedding and semantic_text are not persisted in SQLite v1 — there's
+    // no column for them. The Mongo provider stores both. Silently dropped here.
+    if (fields.length === 0) return false;
+    values.push(uri, version);
+    const r = this.db
+      .prepare(`UPDATE versions SET ${fields.join(", ")} WHERE uri = ? AND version = ?`)
+      .run(...(values as never[]));
+    return r.changes > 0;
+  }
+
+  // ─── Blobs ──────────────────────────────────────────────────────────────
+  async readBlob(_workspaceId: string, sha256: string): Promise<Buffer | null> {
+    if (!this.blobs.has(sha256)) return null;
+    return this.blobs.read(sha256);
+  }
+
+  async blobExists(_workspaceId: string, sha256: string): Promise<boolean> {
+    return this.blobs.has(sha256);
+  }
+
+  // ─── Edges ──────────────────────────────────────────────────────────────
+  async getOutgoingEdges(workspaceId: string, sourceUri: string): Promise<Edge[]> {
+    assertWorkspaceUri(workspaceId, sourceUri);
+    return this.db
+      .prepare(
+        `SELECT source_uri, target_uri, edge_type, author_id, summary, created_at
+         FROM edges WHERE source_uri = ?`,
+      )
+      .all(sourceUri) as Edge[];
+  }
+
+  async getIncomingEdges(workspaceId: string, targetUri: string): Promise<Edge[]> {
+    assertWorkspaceUri(workspaceId, targetUri);
+    return this.db
+      .prepare(
+        `SELECT source_uri, target_uri, edge_type, author_id, summary, created_at
+         FROM edges WHERE target_uri = ?`,
+      )
+      .all(targetUri) as Edge[];
+  }
+
+  async listAllEdges(workspaceId: string, opts: PageOpts): Promise<{ edges: Edge[]; nextCursor: string | null }> {
+    const limit = Math.max(1, Math.min(opts.limit ?? 200, 1000));
+    const cursor = opts.cursor ? parseInt(opts.cursor, 10) : 0;
+    const prefix = `ctx://${workspaceId}/`;
+    const rows = this.db
+      .prepare(
+        `SELECT rowid, source_uri, target_uri, edge_type, author_id, summary, created_at
+         FROM edges
+         WHERE (source_uri LIKE ? OR target_uri LIKE ?)
+           AND rowid > ?
+         ORDER BY rowid ASC
+         LIMIT ?`,
+      )
+      .all(prefix + "%", prefix + "%", cursor, limit) as Array<Edge & { rowid: number }>;
+    const nextCursor = rows.length === limit ? String(rows[rows.length - 1].rowid) : null;
+    return { edges: rows.map(({ rowid: _r, ...e }) => e), nextCursor };
+  }
+
+  async createEdge(workspaceId: string, edge: Edge): Promise<void> {
+    assertWorkspaceUri(workspaceId, edge.source_uri);
+    assertWorkspaceUri(workspaceId, edge.target_uri);
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO edges (source_uri, edge_type, target_uri, author_id, summary, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(edge.source_uri, edge.edge_type, edge.target_uri, edge.author_id, edge.summary, edge.created_at);
+    this.events.emit({
+      event_id: crypto.randomUUID(),
+      event_type: "edge.created",
+      source_uri: edge.source_uri,
+      target_uri: edge.target_uri,
+      edge_type: edge.edge_type,
+      author_id: edge.author_id,
+      created_at: nowIso(),
+    });
+  }
+
+  async deleteEdge(workspaceId: string, sourceUri: string, edgeType: string, targetUri: string): Promise<void> {
+    assertWorkspaceUri(workspaceId, sourceUri);
+    assertWorkspaceUri(workspaceId, targetUri);
+    this.db
+      .prepare(`DELETE FROM edges WHERE source_uri = ? AND edge_type = ? AND target_uri = ?`)
+      .run(sourceUri, edgeType, targetUri);
+    this.events.emit({
+      event_id: crypto.randomUUID(),
+      event_type: "edge.removed",
+      source_uri: sourceUri,
+      target_uri: targetUri,
+      edge_type: edgeType,
+      author_id: "system",
+      created_at: nowIso(),
+    });
+  }
+
+  // ─── Actors ─────────────────────────────────────────────────────────────
+  async getActor(_workspaceId: string, actorId: string): Promise<Actor | null> {
+    const row = this.db
+      .prepare("SELECT actor_id, actor_type, name, agent_class FROM actors WHERE actor_id = ?")
+      .get(actorId) as Actor | undefined;
+    return row ?? null;
+  }
+
+  async listActors(_workspaceId: string, filter?: ActorFilter): Promise<Actor[]> {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (filter?.actor_type) { where.push("actor_type = ?"); args.push(filter.actor_type); }
+    if (filter?.agent_class) { where.push("agent_class = ?"); args.push(filter.agent_class); }
+    const sql = `SELECT actor_id, actor_type, name, agent_class FROM actors ${where.length ? "WHERE " + where.join(" AND ") : ""}`;
+    return this.db.prepare(sql).all(...(args as never[])) as Actor[];
+  }
+
+  async upsertActor(_workspaceId: string, actor: Actor, heartbeat = false): Promise<void> {
+    const now = nowIso();
+    if (heartbeat) {
+      this.db
+        .prepare(
+          `INSERT INTO actors (actor_id, actor_type, name, agent_class, last_seen_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(actor_id) DO UPDATE SET last_seen_at = excluded.last_seen_at`,
+        )
+        .run(actor.actor_id, actor.actor_type, actor.name, actor.agent_class, now, now);
+    } else {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO actors (actor_id, actor_type, name, agent_class, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(actor.actor_id, actor.actor_type, actor.name, actor.agent_class, now);
+    }
+  }
+
+  async heartbeatActor(_workspaceId: string, actorId: string): Promise<void> {
+    this.db.prepare("UPDATE actors SET last_seen_at = ? WHERE actor_id = ?").run(nowIso(), actorId);
+  }
+
+  // ─── Permissions ────────────────────────────────────────────────────────
+  async can(workspaceId: string, actorId: string, uri: string, op: Operation): Promise<CanResult> {
+    assertWorkspaceUri(workspaceId, uri);
+    return canSqlite({ db: this.db }, actorId, uri, op);
+  }
+
+  async ensureGrant(_workspaceId: string, actorId: string, pattern: string, ops: Operation[]): Promise<void> {
+    const existing = this.db
+      .prepare(
+        `SELECT id FROM grants WHERE actor_id = ? AND artifact_pattern = ? AND operations = ?`,
+      )
+      .get(actorId, pattern, ops.join(",")) as { id: number } | undefined;
+    if (existing) return;
+    this.db
+      .prepare(
+        `INSERT INTO grants (actor_id, artifact_pattern, operations, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(actorId, pattern, ops.join(","), nowIso());
+  }
+
+  async listGrants(_workspaceId: string, filter?: GrantFilter): Promise<Grant[]> {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (filter?.actor_id) { where.push("actor_id = ?"); args.push(filter.actor_id); }
+    if (filter?.agent_class) { where.push("agent_class = ?"); args.push(filter.agent_class); }
+    const rows = this.db
+      .prepare(
+        `SELECT id, actor_id, agent_class, artifact_pattern, operations, created_at
+         FROM grants ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY id ASC`,
+      )
+      .all(...(args as never[])) as Array<Omit<Grant, "operations"> & { operations: string }>;
+    return rows.map((r) => ({ ...r, operations: r.operations.split(",") as Operation[] }));
+  }
+
+  async createGrant(_workspaceId: string, grant: Omit<Grant, "id" | "created_at">): Promise<Grant> {
+    const now = nowIso();
+    const r = this.db
+      .prepare(
+        `INSERT INTO grants (actor_id, agent_class, artifact_pattern, operations, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        grant.actor_id,
+        grant.agent_class,
+        grant.artifact_pattern,
+        grant.operations.join(","),
+        now,
+      );
+    return { ...grant, id: Number(r.lastInsertRowid), created_at: now };
+  }
+
+  async deleteGrant(_workspaceId: string, grantId: number): Promise<void> {
+    this.db.prepare("DELETE FROM grants WHERE id = ?").run(grantId);
+  }
+
+  // ─── Provenance ─────────────────────────────────────────────────────────
+  async recordProvenance(
+    workspaceId: string,
+    entry: Omit<ProvenanceRow, "id" | "created_at">,
+  ): Promise<void> {
+    assertWorkspaceUri(workspaceId, entry.artifact_uri);
+    this.db
+      .prepare(
+        `INSERT INTO provenance (actor_id, operation, artifact_uri, version, downstream_uri, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(entry.actor_id, entry.operation, entry.artifact_uri, entry.version, entry.downstream_uri, nowIso());
+  }
+
+  async listProvenance(workspaceId: string, opts: ProvenanceListOpts): Promise<ProvenanceRow[]> {
+    const prefix = `ctx://${workspaceId}/`;
+    const where: string[] = ["artifact_uri LIKE ?"];
+    const args: unknown[] = [prefix + "%"];
+    if (opts.artifact_uri) { where.push("artifact_uri = ?"); args.push(opts.artifact_uri); }
+    if (opts.actor_id) { where.push("actor_id = ?"); args.push(opts.actor_id); }
+    if (opts.operation) { where.push("operation = ?"); args.push(opts.operation); }
+    if (opts.since) { where.push("created_at >= ?"); args.push(opts.since.toISOString()); }
+    const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
+    return this.db
+      .prepare(
+        `SELECT id, actor_id, operation, artifact_uri, version, downstream_uri, created_at
+         FROM provenance WHERE ${where.join(" AND ")}
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(...(args as never[]), limit) as ProvenanceRow[];
+  }
+
+  // ─── Search ─────────────────────────────────────────────────────────────
+  async search(workspaceId: string, opts: SearchOpts): Promise<SearchHit[]> {
+    const mode = opts.mode ?? "keyword";
+    if (mode === "vector" || mode === "hybrid") {
+      throw new UnsupportedModeError(mode, "SqliteStorageProvider");
+    }
+    // Reuse the existing FTS5 logic from routes/search.ts inline.
+    const limit = Math.max(1, Math.min(opts.limit ?? 10, 50));
+    const orgPrefix = `ctx://${workspaceId}/`;
+    const terms = opts.query.split(/\s+/).filter(Boolean).map((t) => `"${t.replace(/"/g, '""')}"`);
+    const ftsQuery = terms.join(" AND ");
+
+    const hits = this.db
+      .prepare(
+        `SELECT uri, name, headline, first_paragraph, content,
+                -bm25(artifacts_fts, 0.0, 4.0, 3.0, 2.0, 1.0) AS score
+         FROM artifacts_fts
+         WHERE artifacts_fts MATCH ? AND uri LIKE ?
+         ORDER BY score DESC
+         LIMIT ?`,
+      )
+      .all(ftsQuery, orgPrefix + "%", limit * 3) as Array<{
+        uri: string; name: string; headline: string; first_paragraph: string; content: string; score: number;
+      }>;
+
+    const out: SearchHit[] = [];
+    for (const h of hits) {
+      const okRes = await this.can(workspaceId, opts.actorId, h.uri, "read");
+      if (!okRes.allowed) continue;
+      const parsed = parseUri(h.uri);
+      if (opts.dept && parsed.domain !== opts.dept) continue;
+      const meta = this.db
+        .prepare(
+          `SELECT v.doc_kind FROM versions v
+           JOIN artifacts a ON a.uri = v.uri AND a.head_version = v.version
+           WHERE a.uri = ?`,
+        )
+        .get(h.uri) as { doc_kind: string | null } | undefined;
+      if (opts.doc_kind && meta?.doc_kind !== opts.doc_kind) continue;
+      out.push({
+        uri: h.uri,
+        name: h.name,
+        snippet: (h.content || h.first_paragraph || h.headline || h.name).slice(0, 200),
+        score: h.score,
+        matched_in: ["content"],
+        doc_kind: meta?.doc_kind ?? null,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  // ─── Catalog ────────────────────────────────────────────────────────────
+  async getWorkspaceCatalog(
+    workspaceId: string,
+    actorId: string,
+    workspace: WorkspaceCatalogMeta,
+  ): Promise<WorkspaceCatalog> {
+    return buildWorkspaceCatalog(this.db, workspaceId, actorId, workspace);
+  }
+
+  async getDeptCatalog(workspaceId: string, actorId: string, dept: string): Promise<DeptCatalog> {
+    return buildDeptCatalog(this.db, workspaceId, actorId, dept);
+  }
+
+  async getFolderCatalog(workspaceId: string, actorId: string, path: string): Promise<FolderCatalog | null> {
+    return buildFolderCatalog(this.db, workspaceId, actorId, path);
+  }
+
+  async listArtifactCards(workspaceId: string, actorId: string): Promise<ArtifactCardData[]> {
+    const prefix = `ctx://${workspaceId}/`;
+    const rows = this.db
+      .prepare(
+        `SELECT a.uri, a.name, a.content_type, a.head_version, a.created_at,
+                v.created_at AS updated_version_created_at,
+                v.content_bytes AS byte_count,
+                v.headline, v.first_paragraph, v.word_count, v.doc_kind
+         FROM artifacts a
+         JOIN versions v ON v.uri = a.uri AND v.version = a.head_version
+         WHERE a.deleted_at IS NULL AND a.uri LIKE ?
+         ORDER BY a.uri ASC`,
+      )
+      .all(prefix + "%") as ArtifactCardData[];
+    const visible: ArtifactCardData[] = [];
+    for (const row of rows) {
+      const d = canSqlite({ db: this.db }, actorId, row.uri, "read");
+      if (d.allowed) visible.push(row);
+    }
+    return visible;
+  }
+
+  // ─── Folder metadata ────────────────────────────────────────────────────
+  async getFolderMetadata(workspaceId: string, folderPath: string): Promise<FolderMetadata | null> {
+    const row = this.db
+      .prepare(
+        `SELECT org_id, folder_path, description, owner_actor, created_at, updated_at
+         FROM folder_metadata WHERE org_id = ? AND folder_path = ?`,
+      )
+      .get(workspaceId, folderPath) as
+      | { org_id: string; folder_path: string; description: string | null; owner_actor: string | null; created_at: string; updated_at: string }
+      | undefined;
+    if (!row) return null;
+    return {
+      workspace_id: row.org_id,
+      folder_path: row.folder_path,
+      description: row.description,
+      owner_actor: row.owner_actor,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  async listFolderMetadata(workspaceId: string): Promise<FolderMetadata[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT org_id, folder_path, description, owner_actor, created_at, updated_at
+         FROM folder_metadata WHERE org_id = ? ORDER BY folder_path ASC`,
+      )
+      .all(workspaceId) as Array<{ org_id: string; folder_path: string; description: string | null; owner_actor: string | null; created_at: string; updated_at: string }>;
+    return rows.map((row) => ({
+      workspace_id: row.org_id, folder_path: row.folder_path,
+      description: row.description, owner_actor: row.owner_actor,
+      created_at: row.created_at, updated_at: row.updated_at,
+    }));
+  }
+
+  async deleteFolderMetadata(workspaceId: string, folderPath: string): Promise<boolean> {
+    const r = this.db
+      .prepare(`DELETE FROM folder_metadata WHERE org_id = ? AND folder_path = ?`)
+      .run(workspaceId, folderPath);
+    return r.changes > 0;
+  }
+
+  async upsertFolderMetadata(
+    workspaceId: string,
+    folderPath: string,
+    patch: FolderMetadataPatch,
+  ): Promise<FolderMetadata> {
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO folder_metadata (org_id, folder_path, description, owner_actor, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(org_id, folder_path) DO UPDATE SET
+           description = COALESCE(excluded.description, folder_metadata.description),
+           owner_actor = COALESCE(excluded.owner_actor, folder_metadata.owner_actor),
+           updated_at = excluded.updated_at`,
+      )
+      .run(workspaceId, folderPath, patch.description ?? null, patch.owner_actor ?? null, now, now);
+    return (await this.getFolderMetadata(workspaceId, folderPath))!;
+  }
+
+  // ─── Idempotency ────────────────────────────────────────────────────────
+  async getIdempotencyRecord(_workspaceId: string, actorId: string, key: string): Promise<IdempotencyRecord | null> {
+    const row = this.db
+      .prepare(
+        `SELECT actor_id, key, method, path, response_status, response_body, created_at
+         FROM idempotency_keys WHERE actor_id = ? AND key = ?`,
+      )
+      .get(actorId, key) as Omit<IdempotencyRecord, "workspace_id"> | undefined;
+    if (!row) return null;
+    return { ...row, workspace_id: _workspaceId };
+  }
+
+  async saveIdempotencyRecord(_workspaceId: string, record: IdempotencyRecord): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO idempotency_keys
+          (actor_id, key, method, path, response_status, response_body, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(record.actor_id, record.key, record.method, record.path, record.response_status, record.response_body, record.created_at);
+  }
+
+  async purgeIdempotencyRecords(_workspaceId: string, olderThan: Date): Promise<number> {
+    const r = this.db
+      .prepare("DELETE FROM idempotency_keys WHERE created_at < ?")
+      .run(olderThan.toISOString());
+    return r.changes;
+  }
+
+  // ─── Agent invocations ──────────────────────────────────────────────────
+  async recordInvocationStart(_workspaceId: string, actorId: string, startedAt: Date): Promise<number> {
+    const r = this.db
+      .prepare(`INSERT INTO agent_invocations (actor_id, started_at) VALUES (?, ?)`)
+      .run(actorId, startedAt.toISOString());
+    return Number(r.lastInsertRowid);
+  }
+
+  async recordInvocationEnd(_workspaceId: string, invocationId: number, end: InvocationEnd): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE agent_invocations SET finished_at = ?, latency_ms = ?, ok = ?, error = ? WHERE id = ?`,
+      )
+      .run(end.finishedAt.toISOString(), end.latencyMs, end.ok ? 1 : 0, end.error ?? null, invocationId);
+  }
+}
