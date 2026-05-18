@@ -3,32 +3,43 @@
 //
 // Usage:
 //   npx tsx scripts/migrate-sqlite-to-mongo.ts \
-//     --sqlite ~/.contextvault/ctx.sqlite \
-//     --blob-root ~/.contextvault/blobs \
+//     --sqlite        /var/lib/contextvault/ctx.sqlite \
+//     --objects-root  /var/lib/contextvault/objects \
+//     --blob-dest     /var/lib/contextvault/blobs-v2 \
 //     --workspace ws-xxx          [optional, all workspaces if omitted]
 //     --dry-run                   [count only, no writes]
 //     --verify                    [post-migration re-read + diff]
 //
-// Idempotency: re-runs are safe. Artifact + version + edge + grant + actor +
-// provenance + folder_metadata rows that already exist in Mongo are skipped
-// (unique compound indexes refuse duplicates). Counters are seeded to the max
-// observed prov_id / grant_id / invocation_id on first run.
+// The script does THREE things, in order, per workspace:
+//   1. Copy metadata rows (artifacts/versions/edges/grants/actors/provenance/
+//      folder_metadata) into Mongo collections, stamping workspace_id on each.
+//   2. Hardlink blob bytes from {objects-root}/{ab}/{rest} into the per-
+//      workspace layout {blob-dest}/{ws}/blobs/{ab}/{cd}/{rest}. Hardlinks
+//      share inodes — zero extra disk, instant. Falls back to copy if
+//      hardlink fails (cross-filesystem). Idempotent: skips existing dests.
+//   3. Seed the counters collection with max observed prov_id/grant_id so
+//      future writes via MongoStorageProvider don't collide with migrated IDs.
 //
-// Embeddings: NOT computed by this script. Run scripts/backfill-embeddings.ts
-// after migration (Phase 4 deliverable; same skeleton, just iterates over
-// versions where embedding is null and writes them in batches).
+// Embeddings: NOT computed here. Run scripts/backfill-embeddings.ts after.
+//
+// Back-compat: --blob-root is accepted as an alias for --objects-root for
+// scripts that already wired up the old arg name. --blob-dest defaults to
+// {objects-root}/../blobs-v2 if not given.
 
 import Database from "better-sqlite3";
 import { MongoClient } from "mongodb";
 import { parseArgs } from "node:util";
 import { config as loadEnv } from "dotenv";
+import { mkdirSync, linkSync, existsSync, copyFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { parseUri } from "../src/types.js";
 
 loadEnv({ path: ".env.local" });
 
 interface Args {
   sqlite: string;
-  blobRoot: string;
+  objectsRoot: string;
+  blobDest: string;
   workspace?: string;
   dryRun: boolean;
   verify: boolean;
@@ -38,19 +49,26 @@ function parseFlags(): Args {
   const { values } = parseArgs({
     options: {
       sqlite: { type: "string" },
+      "objects-root": { type: "string" },
+      "blob-dest": { type: "string" },
+      // Back-compat alias for --objects-root
       "blob-root": { type: "string" },
       workspace: { type: "string" },
       "dry-run": { type: "boolean", default: false },
       verify: { type: "boolean", default: false },
     },
   });
-  if (!values.sqlite || !values["blob-root"]) {
-    console.error("required: --sqlite <path> --blob-root <path>");
+  const sqlite = values.sqlite as string | undefined;
+  const objectsRoot = (values["objects-root"] ?? values["blob-root"]) as string | undefined;
+  if (!sqlite || !objectsRoot) {
+    console.error("required: --sqlite <path> --objects-root <path> [--blob-dest <path>]");
     process.exit(1);
   }
+  const blobDest = (values["blob-dest"] as string | undefined) ?? resolve(objectsRoot, "..", "blobs-v2");
   return {
-    sqlite: values.sqlite as string,
-    blobRoot: values["blob-root"] as string,
+    sqlite,
+    objectsRoot,
+    blobDest,
     workspace: values.workspace as string | undefined,
     dryRun: Boolean(values["dry-run"]),
     verify: Boolean(values.verify),
@@ -65,14 +83,28 @@ function workspaceOf(uri: string): string | null {
   }
 }
 
+function copyOrLinkBlob(src: string, dst: string): "linked" | "copied" {
+  mkdirSync(dirname(dst), { recursive: true });
+  try {
+    linkSync(src, dst);
+    return "linked";
+  } catch (e) {
+    // Cross-filesystem hardlink → EXDEV. Fall back to copy.
+    if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+    copyFileSync(src, dst);
+    return "copied";
+  }
+}
+
 async function main() {
   const args = parseFlags();
-  console.log(`source SQLite:  ${args.sqlite}`);
-  console.log(`source blobs:   ${args.blobRoot}`);
-  console.log(`target Mongo:   ${(process.env.MONGODB_URI ?? "").replace(/:[^@/]+@/, ":***@")}`);
-  console.log(`target db:      ${process.env.MONGODB_DB ?? "contextvault_db"}`);
-  console.log(`workspace:      ${args.workspace ?? "(all)"}`);
-  console.log(`mode:           ${args.dryRun ? "DRY-RUN (no writes)" : args.verify ? "VERIFY" : "MIGRATE"}\n`);
+  console.log(`source SQLite:    ${args.sqlite}`);
+  console.log(`source objects:   ${args.objectsRoot}`);
+  console.log(`dest blob root:   ${args.blobDest}`);
+  console.log(`target Mongo:     ${(process.env.MONGODB_URI ?? "").replace(/:[^@/]+@/, ":***@")}`);
+  console.log(`target db:        ${process.env.MONGODB_DB ?? "contextvault_db"}`);
+  console.log(`workspace:        ${args.workspace ?? "(all)"}`);
+  console.log(`mode:             ${args.dryRun ? "DRY-RUN (no writes)" : args.verify ? "VERIFY" : "MIGRATE"}\n`);
 
   if (!process.env.MONGODB_URI) {
     console.error("MONGODB_URI not set");
@@ -150,6 +182,16 @@ async function main() {
        FROM folder_metadata WHERE org_id = ?`,
     ).all(ws) as Array<{ folder_path: string; description: string | null; owner_actor: string | null; created_at: string; updated_at: string }>;
 
+    // Blob inventory — count unique SHAs and how many exist on disk
+    const blobShasInventory = new Set<string>();
+    for (const v of vers) blobShasInventory.add(v.content_hash);
+    let presentBlobs = 0, missingBlobs = 0;
+    for (const sha of blobShasInventory) {
+      const src = join(args.objectsRoot, sha.slice(0, 2), sha.slice(2));
+      if (existsSync(src)) presentBlobs++;
+      else missingBlobs++;
+    }
+
     console.log(`  artifacts:        ${arts.length}`);
     console.log(`  versions:         ${vers.length}`);
     console.log(`  edges:            ${edges.length}`);
@@ -157,6 +199,7 @@ async function main() {
     console.log(`  actors:           ${actors.length}`);
     console.log(`  provenance rows:  ${prov.length}`);
     console.log(`  folder metadata:  ${folders.length}`);
+    console.log(`  unique blobs:     ${blobShasInventory.size} (present=${presentBlobs}${missingBlobs ? `, MISSING=${missingBlobs}` : ""})`);
 
     if (args.dryRun) continue;
 
@@ -246,6 +289,23 @@ async function main() {
         if (!isDuplicateErr(e)) throw e;
       }
     }
+
+    // ── Blob copy phase ────────────────────────────────────────────────────
+    // Legacy BlobStore layout:    {objectsRoot}/{sha[0:2]}/{sha[2:]}
+    // FilesystemBlobBackend:      {blobDest}/{ws}/blobs/{sha[0:2]}/{sha[2:4]}/{sha[4:]}
+    // Hardlinks share inodes — zero extra disk. Idempotent (skips existing dst).
+    let linked = 0, copied = 0, skipped = 0, missing = 0;
+    for (const sha of blobShasInventory) {
+      const src = join(args.objectsRoot, sha.slice(0, 2), sha.slice(2));
+      const dst = join(args.blobDest, ws, "blobs", sha.slice(0, 2), sha.slice(2, 4), sha.slice(4));
+      if (!existsSync(src)) { missing++; continue; }
+      if (existsSync(dst)) { skipped++; continue; }
+      const mode = copyOrLinkBlob(src, dst);
+      if (mode === "linked") linked++;
+      else copied++;
+    }
+    console.log(`  blob writes:      linked=${linked}, copied=${copied}, skipped=${skipped} (existed)${missing ? `, MISSING=${missing}` : ""}`);
+    void statSync; // imported for potential future size checks; keep the import.
 
     // Seed counters with the max observed IDs so future provider.nextSeq()
     // doesn't collide with migrated rows.
