@@ -38,6 +38,7 @@ import { makePermissions } from "./permissions.js";
 import { makeSubscriptions } from "./subscriptions.js";
 import { makeChat } from "./chat.js";
 import { makeHealth } from "./health.js";
+import { makeUsc } from "./usc.js";
 
 export type FetchLike = (
   input: RequestInfo | URL,
@@ -94,6 +95,7 @@ export class CVClient {
   readonly subscriptions: ReturnType<typeof makeSubscriptions>;
   readonly chat: ReturnType<typeof makeChat>;
   readonly health: ReturnType<typeof makeHealth>;
+  readonly usc: ReturnType<typeof makeUsc>;
 
   constructor(opts: CVClientOptions) {
     if (!opts.baseUrl) throw new Error("CVClient: baseUrl is required");
@@ -119,6 +121,7 @@ export class CVClient {
     this.subscriptions = makeSubscriptions(this);
     this.chat = makeChat(bound);
     this.health = makeHealth(bound);
+    this.usc = makeUsc(bound);
   }
 
   /** Low-level request — exposed for callers that need a path not covered by

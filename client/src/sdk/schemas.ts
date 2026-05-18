@@ -518,3 +518,120 @@ export const HealthResponseSchema = z.object({
   version: z.string(),
   spec: z.string(),
 });
+
+// ─── USC (Unified Spatiotemporal Coordinate) protocol — SPEC v1.0.0 ────────
+//
+// Canonical types for the protocol every MetisOS world-model platform
+// implements. CV is the cognitive-tier reference implementation; this SDK
+// surfaces the same shapes to anyone building against it (operators in
+// agentpattern, external tools, future platforms).
+//
+// Full spec: docs/SPEC_usc_protocol.md in the contextvault repo.
+
+export const UscTierSchema = z.enum(["cognitive", "temporal", "spatial", "agent"]);
+
+export const UscSpatialSchema = z.object({
+  s: z.tuple([z.number(), z.number(), z.number()]),
+  frame: z.string(),
+  σs: z.number(),
+});
+
+export const UscTemporalSchema = z.object({
+  t: IsoDateTimeSchema,
+  σt: z.number(),
+});
+
+export const UscProvenanceSchema = z.object({
+  source_type: z.string(),
+  source_uri: z.string(),
+  derivation_chain: z
+    .array(
+      z.object({
+        primitive_identifier: z.string(),
+        platform: z.string().optional(),
+        relation: z.string(),
+      }),
+    )
+    .optional(),
+  fidelity: z.enum(["high", "medium", "low", "projected"]),
+  captured_at: IsoDateTimeSchema.optional(),
+  captured_by: z.string().optional(),
+});
+
+export const UscPrimitiveBlockSchema = z.object({
+  spatial: UscSpatialSchema.nullable(),
+  temporal: UscTemporalSchema,
+  provenance: UscProvenanceSchema,
+  tier: UscTierSchema,
+});
+
+export const UscQuerySchema = z.object({
+  spatial: z
+    .object({
+      s_q: z.tuple([z.number(), z.number(), z.number()]),
+      frame: z.string(),
+      r_s: z.number(),
+    })
+    .optional(),
+  temporal: z
+    .object({
+      t_q: IsoDateTimeSchema,
+      r_t: z.number(),
+    })
+    .optional(),
+  tier: z.union([UscTierSchema, z.array(UscTierSchema)]).optional(),
+  semantic_text: z.string().optional(),
+  source_type: z.union([z.string(), z.array(z.string())]).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  threshold: z.number().min(0).max(1).optional(),
+  include_aspatial: z.boolean().optional(),
+  include_projected: z.boolean().optional(),
+});
+
+export const UscHitSchema = z.object({
+  primitive: z.object({
+    workspace_id: z.string(),
+    uri: z.string(),
+    name: z.string(),
+    tier: UscTierSchema,
+    temporal: UscTemporalSchema,
+    spatial: UscSpatialSchema.nullable(),
+    provenance: UscProvenanceSchema,
+  }),
+  match_score: z.number(),
+  scoring: z.object({
+    spatial: z.number().nullable(),
+    temporal: z.number().nullable(),
+    semantic: z.number().nullable(),
+  }),
+  distances: z.object({
+    spatial_m: z.number().nullable(),
+    temporal_s: z.number().nullable(),
+  }),
+});
+
+export const UscQueryResponseSchema = z.object({
+  hits: z.array(UscHitSchema),
+  total: z.number(),
+  platform: z.string(),
+});
+
+export const UscPlatformInfoSchema = z.object({
+  platform: z.string(),
+  protocol_version: z.string(),
+  conformance_level: z.enum(["L1", "L2", "L3"]),
+  tiers: z.array(UscTierSchema),
+  source_types: z.record(UscTierSchema, z.array(z.string())),
+  embeddings: z
+    .object({
+      model_id: z.string(),
+      dimensions: z.number(),
+      tiers: z.array(UscTierSchema),
+    })
+    .nullable(),
+  supports_projection: z.boolean(),
+  spatial: z.object({
+    supported: z.boolean(),
+    declared_frames: z.array(z.string()).optional(),
+  }),
+});

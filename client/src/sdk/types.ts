@@ -96,3 +96,14 @@ export type ChangeEvent = z.infer<typeof s.ChangeEventSchema>;
 
 // Health
 export type HealthResponse = z.infer<typeof s.HealthResponseSchema>;
+
+// USC protocol — SPEC v1.0.0
+export type UscTier = z.infer<typeof s.UscTierSchema>;
+export type UscSpatial = z.infer<typeof s.UscSpatialSchema>;
+export type UscTemporal = z.infer<typeof s.UscTemporalSchema>;
+export type UscProvenance = z.infer<typeof s.UscProvenanceSchema>;
+export type UscPrimitiveBlock = z.infer<typeof s.UscPrimitiveBlockSchema>;
+export type UscQuery = z.infer<typeof s.UscQuerySchema>;
+export type UscHit = z.infer<typeof s.UscHitSchema>;
+export type UscQueryResponse = z.infer<typeof s.UscQueryResponseSchema>;
+export type UscPlatformInfo = z.infer<typeof s.UscPlatformInfoSchema>;

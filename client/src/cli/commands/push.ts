@@ -17,6 +17,14 @@ interface PushOpts {
   summary?: string;
   /** Allow overwriting an existing artifact with a new version (default: no). */
   force?: boolean;
+  /** USC provenance: source_type for the captured artifact. Override the
+   *  daemon's default ("manual_upload") when you're importing from a known
+   *  source — e.g. `--usc-source slack_decision` keeps that semantics intact.
+   *  Conventions are listed in SPEC §9.2 of the contextvault docs. */
+  uscSource?: string;
+  /** USC provenance: stable external URL pointing back to the original source.
+   *  Pair with --usc-source when you have a permalink to preserve. */
+  uscSourceUri?: string;
 }
 
 interface CreateResponse {
@@ -119,6 +127,25 @@ export async function pushCommand(
     body.content = buf.toString("utf8");
   } else {
     body.content_b64 = buf.toString("base64");
+  }
+
+  // USC provenance override (Phase 1+, SPEC §9). When the caller specifies a
+  // source, we synthesize a full UscPrimitiveBlock so the daemon stamps
+  // accurate provenance instead of the default "manual_upload".
+  if (opts.uscSource) {
+    const now = new Date().toISOString();
+    body.usc = {
+      spatial: null,
+      temporal: { t: now, σt: 1 },
+      provenance: {
+        source_type: opts.uscSource,
+        source_uri: opts.uscSourceUri ?? uri,
+        fidelity: "high",
+        captured_at: now,
+        captured_by: "cli-user",
+      },
+      tier: "cognitive",
+    };
   }
 
   try {

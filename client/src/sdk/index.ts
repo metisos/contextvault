@@ -41,6 +41,7 @@ export { makePermissions, type PermissionsResource } from "./permissions.js";
 export { makeSubscriptions, type SubscriptionsResource, type StreamOptions } from "./subscriptions.js";
 export { makeChat, type ChatResource } from "./chat.js";
 export { makeHealth, type HealthResource } from "./health.js";
+export { makeUsc, type UscResource } from "./usc.js";
 
 // Schemas are exported separately under "contextvault-client/schemas" so
 // that consumers who only want types pay no Zod runtime cost in their bundle.

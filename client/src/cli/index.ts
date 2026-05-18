@@ -97,6 +97,8 @@ program
   .description("Upload a local file as an artifact. dest can be dept/folder/slug.")
   .option("-s, --summary <text>", "summary line stored with the version")
   .option("-f, --force", "create a new version if the destination already exists")
+  .option("--usc-source <type>", "USC provenance source_type (e.g. slack_decision, email_contract). Overrides the default manual_upload.")
+  .option("--usc-source-uri <url>", "USC provenance source_uri — the canonical URL pointing back to the original source")
   .action(async (file: string, dest: string | undefined, opts) => {
     await pushCommand(file, dest, opts);
   });
