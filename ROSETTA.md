@@ -29,17 +29,18 @@ The product framing (deck-ready) is in `docs/MetisOS_OnePager.md` and `docs/Cont
 ## Tech Stack
 
 - **Languages:** Python 3 (autoresearch), TypeScript / Node.js (daemon + web + CLI)
-- **Storage:** content-addressed blobs (SHA-256, sharded by first 2 hex), SQLite WAL (`ctx.sqlite`) — schema V5: artifacts, versions, edges, actors, grants, provenance, folder_metadata, plus FTS5 (`artifacts_fts`) over name/headline/first_paragraph/content
+- **Storage:** **dual backend behind a `StorageProvider` interface** (see `proto/src/storage/`). `STORAGE_PROVIDER=sqlite` (default, self-host) uses content-addressed blobs (SHA-256, sharded by first 2 hex) + SQLite WAL (`ctx.sqlite`) — schema V6: artifacts, versions, edges, actors, grants, provenance, folder_metadata, idempotency_keys, agent_invocations, plus FTS5 (`artifacts_fts`) over name/headline/first_paragraph/content. `STORAGE_PROVIDER=mongo` (cloud / multi-tenant) uses MongoDB (per-workspace `workspace_id` partition on every doc) + a pluggable `BlobBackend` (filesystem today, GCS later) + 768-dim embeddings stored as `number[]` arrays. Mongo path has `$text` BM25 + in-process cosine + RRF hybrid; SQLite path is FTS5-only.
 - **Transport:** FUSE (`mount.ts` via `@cocalc/fuse-native`), Express HTTP, Server-Sent Events for change subscriptions
 - **Sync:** peer-to-peer over HTTP+SSE (`peer.ts` + `sync.ts`), no central server
 - **Web UI:** Next.js 16.2.6 (Turbopack) + React 19, ~1100 lines of `cv-*` CSS in `globals.css`. Browser → Next routes → daemon at `localhost:7777` via the `/api/cv/*` proxy.
 - **Tenancy / auth:** Firebase Auth (Email/Password + Google) + Firestore (`metisos-prod`). Workspaces, members (subcollection), invites, apiKeys, connectors, cliDevices, chat_messages all live in Firestore. Daemon checks membership via a 60s LRU cache.
 - **Headless-agent auth:** opaque `cv_<base64>` tokens (SHA-256 hashed at rest), Firestore-backed `apiKeys` subcollection. Daemon auth middleware forks on the `cv_` prefix → API-key path; everything else → Firebase ID-token path.
-- **AI integration:** Anthropic Claude Haiku 4.5 (`claude-haiku-4-5`) for MetisOS chat with prompt caching on the workspace catalog context. (Groq removed.)
+- **AI integration:** Anthropic Claude Haiku 4.5 (`claude-haiku-4-5`) for MetisOS chat with prompt caching on the workspace catalog context. (Groq removed.) **Embeddings:** Nomic v1.5 local via `@xenova/transformers` (768-dim L2-normalized, asymmetric `search_document:` / `search_query:` prefixes). `EMBED_BACKEND=nomic` (default) | `noop` (tests).
 - **Email:** Resend (verified `metisos.co` domain, sharing Atlas's key for now) for member-invite transactional email.
 - **External integrations:** Arcade.dev for managed OAuth (Google Drive bulk import; Notion/Slack queued). Tools used: `GoogleDrive.SearchFiles`, `GoogleDrive.DownloadFile`, `GoogleDrive.GenerateGoogleFilePickerUrl`.
 - **CLI:** `contextvault-cli` (ESM bundle ~57 KB) — commander.js + `@inquirer/prompts` for the interactive menu, chokidar for `cv watch`, `open` for browser auto-launch on `cv login` (device-flow auth).
-- **Self-host:** multi-stage Dockerfile (daemon + Next standalone + tini) and `docker-compose.yml`, or bare-metal via `cv daemon start`.
+- **Self-host:** multi-stage Dockerfile (daemon + Next standalone + tini) and `docker-compose.yml`, or bare-metal via `cv daemon start`. Self-host uses the SQLite backend by default.
+- **Cloud / multi-tenant deployment:** MongoDB Atlas (currently sharing the Meridian cluster `cluster0.ba8ihxq.mongodb.net`, separate database `contextvault_db`). Daemon stays on this machine for v1 — state is in Atlas, daemon is stateless, future move to a dedicated VM is a 10-minute job. Operational reference: `docs/RUNBOOK_cloud_ops.md`.
 - **Python deps:** stdlib + PyYAML only (autoresearch constraint — single-file, no DB)
 - **Related external repos:** `github.com/metisos/contextsync-protocol` (the open spec), `/root/agentpattern/` (MetisOS Operators — source of the Arcade integration + Firebase project + Resend email patterns we ported)
 
@@ -103,33 +104,50 @@ newprd.md          # CURRENT PRD — graph-filesystem production design (5 phase
 
 proto/             # TypeScript daemon (contextvault-daemon)
 ├── src/
-│   ├── index.ts          # daemon entrypoint (shebang'd for bin install)
-│   ├── server.ts         # Express setup, route mounting
-│   ├── db.ts             # SQLite schema V5 + auto-migrations (V2→V3→V4→V5)
-│   ├── blobstore.ts      # content-addressed storage
+│   ├── index.ts          # daemon entrypoint (shebang'd for bin install); calls makeStorageProvider() once
+│   ├── server.ts         # Express setup; attaches StorageProvider via req.storage middleware
+│   ├── db.ts             # SQLite schema V6 + auto-migrations (V2→V3→V4→V5→V6) — used by SqliteStorageProvider
+│   ├── blobstore.ts      # content-addressed filesystem storage — used by SqliteStorageProvider
 │   ├── flushqueue.ts     # write coalescing, atomic version+blob+provenance
 │   ├── format.ts         # YAML front-matter + markdown body
-│   ├── permissions.ts    # default-deny grant evaluation
-│   ├── extract_metadata.ts  # V4 heuristic: headline / first_paragraph / doc_kind
-│   ├── catalog.ts        # hierarchical workspace/dept/folder catalog + 60s cache
+│   ├── permissions.ts    # default-deny grant evaluation — used by SqliteStorageProvider
+│   ├── extract_metadata.ts  # heuristic: headline / first_paragraph / doc_kind (shared)
+│   ├── catalog.ts        # SQLite-bound hierarchical catalog (sqlite path) + CatalogCache (shared)
 │   ├── extract.ts        # mammoth (docx) + pdf-parse text extraction
 │   ├── events.ts         # in-process event bus
-│   ├── peer.ts           # peer registry (cross-machine sync — punted on auth)
-│   ├── sync.ts           # peer-to-peer SSE consumer
-│   ├── ui.ts             # legacy single-page UI (Phase 7 retirement pending)
+│   ├── peer.ts           # peer registry (SQLite-mode only — uses raw db/blobs)
+│   ├── sync.ts           # peer-to-peer SSE consumer (SQLite-mode only)
+│   ├── ui.ts             # legacy single-page UI (retirement pending)
+│   ├── storage/          # ★ StorageProvider abstraction — every route reads via req.storage
+│   │   ├── types.ts          # interface; SearchMode = keyword|vector|hybrid; ArtifactCardData; multi-tenant invariants documented
+│   │   ├── factory.ts        # picks impl from STORAGE_PROVIDER env; returns legacyDb/legacyBlobs for SQLite features
+│   │   ├── catalog_builder.ts # backend-agnostic aggregator used by Mongo provider
+│   │   ├── sqlite/provider.ts # wraps db.ts/blobstore.ts/permissions.ts/catalog.ts behind the interface
+│   │   └── mongo/
+│   │       ├── provider.ts     # Mongo + workspace_id partition + multi-doc tx
+│   │       ├── safety.ts       # ensureWorkspace, ensureWorkspaceAll — result-boundary assertion
+│   │       ├── blob_backend.ts # BlobBackend interface + FilesystemBlobBackend (GCS later)
+│   │       └── hybrid.ts       # RRF (k=60) fusion of $text BM25 + in-process cosine
+│   ├── embed/            # ★ embedding pipeline
+│   │   ├── types.ts          # EmbedProvider interface + cosine() + l2Normalize()
+│   │   ├── nomic.ts          # Nomic v1.5 via @xenova/transformers, asymmetric prompts
+│   │   └── factory.ts        # EMBED_BACKEND switch (nomic | noop)
 │   ├── auth/
 │   │   ├── types.ts      # AuthProvider interface + AuthIdentity { kind: human|api_key }
 │   │   ├── firebase.ts   # Firebase ID-token verifier
-│   │   ├── apikey.ts     # cv_ token verifier + grant projection into SQLite
-│   │   └── null.ts       # always-denies stub
+│   │   ├── apikey.ts     # cv_ token verifier + projectGrants (storage-provider-backed; legacy SQLite variant kept)
+│   │   ├── null.ts       # always-denies stub
+│   │   └── test_provider.ts  # ★ AUTH_PROVIDER=test → accepts Bearer test:<uid>[:<orgId>]; NEVER in production
 │   ├── org/
 │   │   ├── firestore.ts  # workspaces + members subcollection lookup, 60s LRU cache
-│   │   └── null.ts
+│   │   ├── null.ts
+│   │   └── test_provider.ts  # ★ ORG_PROVIDER=test → every caller owns every org; for HTTP smoke
 │   ├── middleware/
-│   │   ├── auth.ts       # forks on `cv_` prefix → apikey vs firebase
-│   │   └── org.ts        # member role lookup, ensureGrant on first request
-│   ├── fuse/
-│   └── routes/
+│   │   ├── auth.ts       # forks on `cv_` prefix → apikey vs firebase; actor bootstrap moved to org middleware
+│   │   ├── org.ts        # member role lookup + workspace-scoped actor + grant upsert via req.storage
+│   │   └── storage.ts    # ★ attaches req.storage + req.storageKind to every request
+│   ├── fuse/             # FUSE mount — SQLite-mode only (kernel mount = local fs co-process)
+│   └── routes/           # ALL routes use req.storage exclusively as of 2026-05-18 refactor
 │       ├── artifacts.ts  # POST/GET/PUT/DELETE/move/neighborhood
 │       ├── edges.ts      # typed-edge CRUD + GET /edges/all
 │       ├── catalog.ts    # GET /, /stats, /dept/:dept, /folder/:path
@@ -147,7 +165,13 @@ proto/             # TypeScript daemon (contextvault-daemon)
 │   ├── seeds/cache/                      # LLM-generated bodies (gitignored)
 │   ├── backfill-metadata.ts              # V4 metadata for pre-V4 artifacts
 │   ├── migrate-acme-to-demo-org.ts
-│   └── migrate-rename-chat-agent.ts
+│   ├── migrate-rename-chat-agent.ts
+│   ├── cloud-smoke.ts                    # ★ Phase 0 Atlas connectivity check
+│   ├── mongo-e2e-smoke.ts                # ★ StorageProvider end-to-end (18/18)
+│   ├── daemon-mongo-smoke.ts             # ★ HTTP-level smoke vs Mongo (17/17)
+│   ├── daemon-sqlite-smoke.ts            # ★ HTTP-level smoke vs SQLite (9/9)
+│   ├── migrate-sqlite-to-mongo.ts        # ★ workspace-scoped or all; --dry-run, --verify
+│   └── backfill-embeddings.ts            # ★ embed every version where embedding is null
 └── web/              # Next.js dashboard (contextvault-web)
     ├── app/
     │   ├── (auth)/sign-in,sign-up/       # Suspense-wrapped — returnTo handling
@@ -205,6 +229,8 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 
 ## Conventions
 
+- **Every storage call goes through `req.storage`.** No route or middleware should import `better-sqlite3` or `mongodb` directly — that breaks the backend abstraction. The only files allowed to know what backend is in use are `proto/src/storage/factory.ts`, the impls under `proto/src/storage/sqlite/` and `proto/src/storage/mongo/`, and `proto/src/index.ts` (which routes the legacy `db`/`blobs` handles to SQLite-only features: FUSE + peer sync).
+- **Every storage method takes `workspaceId` as the first argument.** No exceptions. This is the structural multi-tenant safeguard — the compiler refuses to let you write a cross-tenant query. The Mongo path also asserts `workspace_id` at every result-document boundary via `ensureWorkspace` / `ensureWorkspaceAll` (`proto/src/storage/mongo/safety.ts`).
 - **The editable/fixed boundary is sacred.** In `filesystem.py` / `harness.py` / `eval_tasks.py` / metric formula: only `filesystem.py` is editable. The harness and eval suite are off-limits. This is the autoresearch contract.
 - **`ctx://` URIs are content-addressed and stable.** `ctx://{org}/{domain}/{id}`. The URI persists across renames and moves; resolution goes URI → version → SHA-256 → blob.
 - **Default-deny permissions.** Every read/write checks `can(actor, op, uri)`. The chat agent (`metis-chat-agent`) has its own actor identity with `agent_class: assistant`; its writes carry `author_id=metis-chat-agent`, never impersonate the user.
@@ -229,6 +255,11 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 | `docs/SELFHOST.md` | End-to-end self-host install guide (Docker + bare-metal paths) |
 | `docs/PLAN_team_members_cli_selfhost.md` | The plan that drove PRs C/D/E/F (all shipped) |
 | `docs/PLAN_graph_canvas.md` | Pan/zoom infinite canvas + click-to-inspect in GraphView — shipped 2026-05-13 |
+| `docs/PLAN_storage_provider_and_semantic_layer.md` | StorageProvider abstraction + Mongo cloud backend + Nomic embeddings + RRF hybrid retrieval — shipped 2026-05-18 |
+| `docs/STATUS_storage_provider_and_semantic_layer.md` | What shipped (3 smoke suites green: 18/18 storage + 17/17 mongo HTTP + 9/9 sqlite HTTP regression) and what's deferred |
+| `docs/RUNBOOK_cloud_ops.md` | Day-2 ops for the Mongo cloud path: env, health, backup, per-tenant delete, AVS quota workaround, migration cutover |
+| `proto/scripts/mongo-e2e-smoke.ts` | Authoritative "is the Mongo path healthy" test — exercises every StorageProvider method against live Atlas |
+| `proto/scripts/daemon-mongo-smoke.ts` | Boots daemon in-process with STORAGE_PROVIDER=mongo + AUTH_PROVIDER=test + ORG_PROVIDER=test; hits 17 HTTP endpoints |
 | `docs/CV_OPERATOR_CONNECTION.md` | End-to-end flow of how a Digital Operator in MetisOS connects to CV workspaces — trust model, per-operator identity (`actor_id = operatorId`), member auto-registration, provenance attribution |
 | `docs/PLAN_agent_protocol.md` | Hierarchical catalog substrate — shipped, defines /catalog, /search, /artifacts/neighborhood |
 | `newprd.md` | Original production PRD (graph-filesystem design, 5 phases) |
@@ -245,6 +276,10 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 
 **The seven philosophy verbs.** Ingest, Index, Link, Version, Permission, Reason, Act — every demo flow exercises all seven. They are the correctness contract for the substrate. See `docs/philosphy.md`.
 
+**Hybrid retrieval (RRF).** `proto/src/storage/mongo/hybrid.ts` fuses two ranking lanes via Reciprocal Rank Fusion (k=60): Mongo `$text` BM25 (workspace_id-scoped via compound `find()` + `{ $meta: "textScore" }` sort) AND in-process cosine over `embedding: number[]` arrays loaded from Mongo (workspace_id pre-filter, dedupe to latest version per URI, cosine in Node). Permission filter applied AFTER fusion. We don't use Atlas Vector Search (tier quota; see Gotchas). For workspaces under ~100k artifacts the linear cosine scan is sub-100ms; swap-in for `hnswlib-node` or Qdrant is a one-function change behind `runVector()`.
+
+**Backend-agnostic catalog.** `proto/src/storage/catalog_builder.ts` takes raw `ArtifactCardData[] + Edge[] + Map<folder_path, FolderMetaSlim>` and emits the WorkspaceCatalog / DepartmentCatalog / FolderCatalog shapes. SqliteStorageProvider delegates to the original `proto/src/catalog.ts` (which does its own SQL). MongoStorageProvider fetches via `listArtifactCards` ($lookup) + `listAllEdges` + `listFolderMetadata` and feeds the builder. Routes call `req.storage.getWorkspaceCatalog` — neither knows nor cares which backend served the data.
+
 ## Module Index
 
 | Module | Path | Description | Load When |
@@ -252,6 +287,7 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 | autoresearch | `.rosetta/modules/autoresearch.md` | Phase 1 ratchet loop — completed Python experiment that produced the file format | Touching `filesystem.py`, `harness.py`, `eval_tasks.py`, `results/`, or planning a new ratchet cycle |
 | proto-daemon | `.rosetta/modules/proto-daemon.md` | The TS daemon: storage, FUSE mount, server, sync, UI | Working anywhere in `proto/src/` |
 | proto-operators | `.rosetta/modules/proto-operators.md` | The two Operators (compliance scan, Metis chat) and Groq integration | Touching `examples/compliance-operator.ts`, `proto/src/routes/chat.ts`, or designing a new Operator |
+| storage-provider | `.rosetta/modules/storage-provider.md` | The StorageProvider abstraction, Mongo cloud backend, semantic layer, multi-tenant rules | Anything that touches `proto/src/storage/`, `proto/src/embed/`, route refactoring, or "how do I add a new method that needs to work in both backends" |
 | format | `.rosetta/modules/format.md` | RCOM file format spec — the YAML+markdown shape Phase 1 produced | Reading or writing artifact files, designing a parser, or proposing a format change |
 | docs-map | `.rosetta/modules/docs-map.md` | Index of strategic and technical docs (PRDs, philosophy, deck artifacts) | Need to find the right doc, or asked about strategy / branding / fundraising context |
 
@@ -265,6 +301,15 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 ## Gotchas
 
 - **`metisos-prod` Firestore, not `cedar-fragment-408805`.** The older project rejects writes to non-default databases with `PERMISSION_DENIED: requires billing`. Always use `metisos-prod` (default DB) + `/root/agentpattern/metisos-prod-firebase-adminsdk.json`.
+- **STORAGE_PROVIDER chooses the backend; routes don't know which is live.** Default `sqlite` (self-host); `mongo` for cloud. The factory at `proto/src/storage/factory.ts` instantiates one provider on boot; `proto/src/middleware/storage.ts` attaches it as `req.storage`. NEVER import `better-sqlite3` or `mongodb` from a route/middleware — it breaks the abstraction. If you need data, add a method to `StorageProvider` (proto/src/storage/types.ts) and implement it in both `sqlite/provider.ts` + `mongo/provider.ts`.
+- **Atlas Vector Search is intentionally NOT used.** The shared Meridian cluster's FTS-index quota is exhausted on the M0 tier. Vector search is **in-process cosine** over `embedding: number[]` arrays stored in Mongo. Fast enough for ~100k artifacts/workspace; past that, swap `runVector()` in `hybrid.ts` for hnswlib-node or Qdrant. Don't try to wire `$vectorSearch` — it will fail at `init()` against the current cluster.
+- **Mongo creds live in Meridian's env.** `/root/meridian/.env.local` has the Atlas connection string for `cluster0.ba8ihxq.mongodb.net`. CV uses database `contextvault_db` (Meridian uses `meridian_db`) on the same cluster. CV's `proto/.env.local` is gitignored (`proto/.env*` in `.gitignore`) and holds the URL-encoded password.
+- **FUSE is a self-host-only feature.** `proto/src/fuse/mount.ts` is a kernel mount; it needs the local SQLite + blob filesystem. The Mongo daemon skips FUSE setup (see `proto/src/index.ts` — `MOUNT && storageRes.legacyDb && storageRes.legacyBlobs`). A future product surface for "FUSE-mount a cloud workspace" would be a separate local gateway daemon, NOT a Mongo-side feature.
+- **Peer sync is SQLite-only too.** Same reason as FUSE — `proto/src/peer.ts` takes raw `db` + `blobs`. The Mongo-mode HA story is Change Streams (v2), not the peer-sync path.
+- **Workspace-scoped actors changed the auth flow.** Previously `authMiddleware` did `INSERT OR IGNORE INTO actors` at request time (actors were global). Now actors are per-workspace, so `orgMiddleware` does `req.storage.upsertActor(orgId, ...)` after the workspace is resolved. If you're adding a new admin route that doesn't go through `orgMiddleware`, you have NO actor row in scope — either require X-Org-Id and bootstrap yourself, or route through the org-scoped path.
+- **API key path now uses the StorageProvider too.** `projectGrants` in `proto/src/auth/apikey.ts` takes a `StorageProvider` + `workspaceId`. The legacy `projectGrantsLegacySqlite(db, ...)` variant is kept for any not-yet-refactored caller. New callers should use the storage-aware version.
+- **`AUTH_PROVIDER=test` + `ORG_PROVIDER=test` are local-only escape hatches.** They accept `Bearer test:<uid>` (optionally `:<orgId>`) and treat every caller as the owner of every workspace. Enables HTTP-level smoke without Firebase. They are loud-named (`test_provider.ts`) and refuse to ship in production by convention only — DO NOT set these in any prod env file.
+- **The Sqlite `actors` table never had a `workspace_id` column.** It still doesn't. SqliteStorageProvider's `getActor`/`listActors`/`upsertActor` IGNORE the `workspaceId` arg (it's there for interface uniformity). In SQLite mode, actors are global across workspaces — same behavior as today. In Mongo mode, actors are workspace-scoped. This is a known asymmetry; refactoring SQLite to per-workspace actors would require a V7 schema migration and isn't yet justified.
 - **Single-owner is gone — every workspace has a `members` subcollection.** `workspaces.userId` is preserved for back-compat but the canonical "is this user a member?" check reads `workspaces/{id}/members/{uid}`. `proto/scripts/migrate-workspaces-to-members.ts` was run 2026-05-10 to backfill the 5 existing workspaces. New code should query the subcollection (via `provider.getMemberRole`), not `userId`.
 - **API token vs Firebase token — the daemon forks on prefix.** `Bearer cv_*` → API-key path (Firestore lookup, declared grants projected into SQLite). `Bearer eyJ*` → Firebase ID-token path (auto-grant read+write to any member). Both resolve to a `req.auth.uid` the rest of the daemon treats identically.
 - **Agents (API keys) get scoped grants, NOT workspace-wide.** The org middleware's auto-grant is SKIPPED for `req.auth.kind === "api_key"`. Their grants come from the apiKey doc's `grants[]` array, projected into SQLite on first request per session.
@@ -470,10 +515,46 @@ Two UX issues fixed in one session, both gated behind explicit plan-then-code wi
 
 **Smoke:** `tsc --noEmit` exit 0, `eslint` exit 0 on both touched files. No `npm run build` run this session per user request.
 
+### 2026-05-18 | claude — StorageProvider + Mongo cloud backend + semantic layer (full ship)
+
+End-to-end implementation across two parts: first the plan + cloud-side scaffolding, then routes + middleware + tests. Both committed in `e41580b` on main.
+
+**What landed:**
+- `StorageProvider` interface (`proto/src/storage/types.ts`) with `workspaceId` first on every method
+- Two impls: `SqliteStorageProvider` (wraps existing modules) + `MongoStorageProvider` (Mongo + filesystem blobs; `BlobBackend` is pluggable for GCS later)
+- Factory + `req.storage` middleware (`proto/src/middleware/storage.ts`)
+- Embedding pipeline (`proto/src/embed/`) — Nomic v1.5 local via `@xenova/transformers`
+- Hybrid retrieval (`proto/src/storage/mongo/hybrid.ts`) — RRF (k=60) of Mongo `$text` BM25 + in-process cosine
+- Backend-agnostic catalog aggregator (`proto/src/storage/catalog_builder.ts`)
+- Every route in `proto/src/routes/` refactored to call `req.storage.*`
+- Auth + org middleware refactored to bootstrap workspace-scoped actors + grants via the provider
+- `AUTH_PROVIDER=test` + `ORG_PROVIDER=test` for HTTP smoke without Firebase
+- Migration tooling (`migrate-sqlite-to-mongo.ts` + `backfill-embeddings.ts`)
+
+**Smoke status (all green against live Atlas):**
+- `mongo-e2e-smoke.ts` — 18/18 StorageProvider methods
+- `daemon-mongo-smoke.ts` — 17/17 HTTP endpoints
+- `daemon-sqlite-smoke.ts` — 9/9 regression check
+
+**Non-obvious choices worth carrying:**
+- **In-process cosine, not Atlas Vector Search.** Quota hit on shared Meridian cluster. Linear scan is sub-100ms up to ~100k vectors per workspace. Swap-in for hnswlib-node or Qdrant is one function. See `proto/src/storage/mongo/hybrid.ts:runVector`.
+- **Default text_extract for `text/*` uploads in the providers.** Was a bug initially — Mongo `$text` indexed only headline + first_paragraph, missing body content. Both providers now default `text_extract` to the raw UTF-8 content for `text/*` mime types so keyword search has a body to index.
+- **Counter collection.** Mongo lacks `AUTOINCREMENT`. `proto/src/storage/mongo/provider.ts:nextSeq()` uses `findOneAndUpdate` with `$inc` on a `counters` collection keyed `{workspace_id}:{name}` to mint grant_ids, prov_ids, invocation_ids.
+- **Multi-doc transactions on the write path.** `commitWrite` opens a Mongo session, calls `withTransaction` (requires replica set — Atlas is one), and commits artifact + version + provenance atomically. Falls back to non-transactional if running against standalone Mongo (extremely rare).
+- **GCS blob write happens BEFORE the Mongo transaction.** Content-addressed by SHA, so an orphan from a failed Mongo commit is harmless (next write with same content reuses it; periodic GC sweeps unreferenced blobs).
+- **Daemon stays on this machine in v1.** Stateless design (all state in Atlas + filesystem blobs) means "move to GCloud VM" is a 10-minute `git pull` + DNS flip when traffic justifies it. The big VM is kept warm, not deployed to yet.
+
+**What's deferred (NOT in this ship):**
+- GCS BlobBackend (interface ready; FilesystemBlobBackend in v1)
+- Mongo Change Streams → cross-instance SSE (for daemon HA)
+- Per-agent invocation stats in `/workers /agents` (currently zero — needs a per-actor stats query method)
+- Per-region clusters / BYOK / sharding (enterprise demand-driven)
+- Running migration against real `metisos-prod` workspaces (operational decision; script is ready)
+
 ---
 
-<!-- rosetta:version:1.0 -->
-<!-- rosetta:last-updated:2026-05-13 -->
-<!-- rosetta:session:operator-cv-integration-matured-plus-graph-canvas -->
-<!-- rosetta:next-review:after Titan or another operator runs end-to-end against a populated Metis Analytics workspace and reports back; also after the agent runtime threads operatorId so per-operator connector storage can ship -->
+<!-- rosetta:version:1.1 -->
+<!-- rosetta:last-updated:2026-05-18 -->
+<!-- rosetta:session:storage-provider-and-semantic-layer-full-ship -->
+<!-- rosetta:next-review:after the first real customer workload hits the Mongo path (signups via the cloud daemon) — at that point we'll know whether per-tenant blob prefix dedup loss matters, whether catalog cache invalidation needs refinement, and whether the in-process cosine scan stays under 100ms at real workspace sizes -->
 

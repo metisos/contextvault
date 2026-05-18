@@ -217,3 +217,33 @@ Continuation of the day. Almost all work happened in `/root/agentpattern/`; the 
 - System-prompt block guards too. A doc in any partial/mid-migration shape now degrades to "not connected, reconnect" instead of crashing.
 
 **One unfinished v2:** today's model is 1 operator per user, so `connectors/{uid}__contextvault` works. When agentpattern supports multiple operators per user, this becomes `connectors/{uid}__{operatorId}__contextvault`, and the agent runtime needs `operatorId` threaded into `ExecuteToolContext` (today only `userId` is there). The schema change is small; the runtime threading is the actual work.
+
+### 2026-05-18 | claude — StorageProvider + Mongo cloud + semantic layer (end-to-end)
+
+Shipped the full dual-backend architecture in one session. Plan + status + runbook docs at `docs/PLAN_storage_provider_and_semantic_layer.md` / `STATUS_*` / `RUNBOOK_cloud_ops.md`. Code committed in `e41580b` on main. Module: `.rosetta/modules/storage-provider.md`.
+
+**Discoveries worth carrying forward (non-obvious):**
+
+- **Atlas Vector Search has a per-tier FTS-index quota.** The shared Meridian M0 cluster was full. Trying to create a 4th vector index fails with `"The maximum number of FTS indexes has been reached for this instance size"`. We pivoted to in-process cosine over `embedding: number[]` arrays. For ~100k vectors this is <100ms; the entire vector code path is isolated to `runVector()` in `proto/src/storage/mongo/hybrid.ts` for trivial future swap to hnswlib-node or Qdrant.
+
+- **`$meta: textScore` is finicky in Mongo aggregation.** I burned a debug cycle trying the `$match → $addFields {score: $meta textScore} → $sort` aggregation form which silently returned 0 hits. The reliable form is `find(filter, { projection: { score: { $meta: "textScore" } } }).sort({ score: { $meta: "textScore" } })` — see the keyword lane in `hybrid.ts:runKeyword`. Use find() not aggregation for $text.
+
+- **Mongo `$text` index needs the searched field actually populated.** Mongo's text index on `versions.text_extract` only matches if `text_extract` is non-null. The original commitWrite path left text_extract null for `text/*` uploads (extract.ts handles only binary formats). Default text_extract to the raw UTF-8 content for `text/*` mime types in both providers — without this, keyword search misses body content entirely and finds only headline/first_paragraph hits.
+
+- **Mongo lacks AUTOINCREMENT.** Use a `counters` collection keyed `{workspace_id}:{name}` with `findOneAndUpdate({_id}, {$inc: {seq:1}}, {upsert: true, returnDocument: "after"})`. See `MongoStorageProvider.nextSeq`. Used for `provenance.prov_id`, `grants.grant_id`, `agent_invocations.invocation_id` — anywhere the SQLite schema relies on `INTEGER PRIMARY KEY AUTOINCREMENT`.
+
+- **Mongo password URL encoding.** `H.5DhsBR@hE25i_` has an `@` which breaks the `mongodb+srv://user:pass@host/...` URI parser. Encode `@` as `%40` in `MONGODB_URI`. Meridian's raw URI in their `.env.local` is technically malformed but their driver happens to handle it; CV's encoded version is the right form.
+
+- **Workspace-scoped actors broke the auth flow.** SQLite had global actors (one row per uid). Mongo has per-workspace actors. The old `authMiddleware` did `INSERT OR IGNORE INTO actors` immediately on token verification — but it didn't know the workspace yet. Fix: move the actor bootstrap to `orgMiddleware` (which knows the workspace) and call `req.storage.upsertActor(orgId, ...)`. The auth middleware just verifies the bearer now. Result: `req.auth.uid` is set after auth; `req.storage.getActor(orgId, uid)` returns the actor after org middleware. SQLite mode silently ignores the workspaceId arg (actors are global there); Mongo mode actually filters. Known asymmetry.
+
+- **Test providers for HTTP smoke without Firebase.** `AUTH_PROVIDER=test` accepts `Bearer test:<uid>[:<orgId>]`. `ORG_PROVIDER=test` treats every caller as the owner of every workspace they request. Wires up the daemon for in-process HTTP tests. Gated only by env value — DO NOT set in any production env file. Files `proto/src/auth/test_provider.ts` + `proto/src/org/test_provider.ts`.
+
+- **TestOrgProvider trick: per-request owner uid.** The middleware's owner check compares `req.auth.uid` to `req.org.userId`. To make owner-only routes pass for any test caller, `TestOrgProvider` stashes the most recent `uid` from `isMember`/`getMemberRole` calls and echoes it as `org.userId` from `getOrg`. Lets `PUT /folders/metadata/:path` (owner-only) succeed without per-test scaffolding.
+
+- **Daemon stays put for v1 even though we built for cloud.** Stateless daemon design (all state in Atlas + filesystem blobs) means `STORAGE_PROVIDER=mongo` works on THIS machine just fine. No need to migrate compute to the GCloud VM until traffic justifies it — and when that day comes, it's `git pull` + DNS flip, zero state migration. The "big VM" is kept warm, not deployed to.
+
+- **Three smoke suites, each tests a different layer:** `mongo-e2e-smoke.ts` (StorageProvider methods directly, 18/18), `daemon-mongo-smoke.ts` (HTTP layer against Mongo, 17/17), `daemon-sqlite-smoke.ts` (HTTP layer against SQLite, 9/9 regression). Together they prove: provider correctness + cloud HTTP correctness + self-host unbroken. Run all three before any storage-touching PR ships.
+
+- **Mongo cleanup pattern in smoke scripts.** Drop collections before the test run, NOT after — if a previous run crashed midway, cleanup-on-exit never executed. `for (const c of [...]) try { await db.collection(c).drop() } catch {}` at the top of `main()` makes runs idempotent without affecting other workspaces (the smoke uses dedicated `ws-smoke-*` IDs that don't collide with real data).
+
+- **Rich types crossing the Collection boundary need careful casting.** Mongo driver's `Collection<T>` isn't covariant. When `hybrid.ts` accepts a `Collection<Document>` but the provider passes `Collection<VersionDoc>`, you need `as unknown as Parameters<typeof hybridSearch>[1]` at the call site. Don't fight it — the boundary cast is cheaper than the alternative (every helper specialized on the full doc type).
