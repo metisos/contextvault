@@ -18,6 +18,8 @@ import { can as canSqlite } from "../../permissions.js";
 import { extractMetadata } from "../../extract_metadata.js";
 import { EventBus } from "../../events.js";
 import { parseUri, type ChangeEvent } from "../../types.js";
+import { resolveUsc } from "../usc_defaults.js";
+import type { UscPrimitiveBlock } from "../types.js";
 import {
   buildWorkspaceCatalog,
   buildDeptCatalog,
@@ -67,6 +69,68 @@ function assertWorkspaceUri(workspaceId: string, uri: string): void {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+// Raw row shape returned by the USC-aware SELECTs.
+interface UscVersionRow {
+  uri: string;
+  version: number;
+  author_id: string;
+  summary: string;
+  content_hash: string;
+  content_bytes: number;
+  created_at: string;
+  text_extract: string | null;
+  headline: string | null;
+  first_paragraph: string | null;
+  word_count: number | null;
+  doc_kind: string | null;
+  usc_spatial_s: string | null;
+  usc_spatial_frame: string | null;
+  usc_spatial_sigma: number | null;
+  usc_temporal_t: string | null;
+  usc_temporal_sigma: number | null;
+  usc_provenance: string | null;
+  usc_tier: string | null;
+}
+
+function hydrateVersionRow(row: UscVersionRow, workspaceId: string): VersionRecord {
+  let usc: UscPrimitiveBlock | null = null;
+  if (row.usc_tier && row.usc_temporal_t != null && row.usc_provenance) {
+    try {
+      const provenance = JSON.parse(row.usc_provenance);
+      const spatial_s = row.usc_spatial_s ? (JSON.parse(row.usc_spatial_s) as [number, number, number]) : null;
+      usc = {
+        spatial: spatial_s && row.usc_spatial_frame
+          ? { s: spatial_s, frame: row.usc_spatial_frame, σs: row.usc_spatial_sigma ?? 0 }
+          : null,
+        temporal: { t: row.usc_temporal_t, σt: row.usc_temporal_sigma ?? 1 },
+        provenance,
+        tier: row.usc_tier as UscPrimitiveBlock["tier"],
+      };
+    } catch {
+      // Corrupt USC blob — surface as null rather than throw. Backfill will repair.
+      usc = null;
+    }
+  }
+  return {
+    uri: row.uri,
+    version: row.version,
+    author_id: row.author_id,
+    summary: row.summary,
+    content_hash: row.content_hash,
+    content_bytes: row.content_bytes,
+    created_at: row.created_at,
+    workspace_id: workspaceId,
+    text_extract: row.text_extract,
+    headline: row.headline,
+    first_paragraph: row.first_paragraph,
+    word_count: row.word_count,
+    doc_kind: row.doc_kind,
+    embedding: null,
+    semantic_text: null,
+    usc,
+  };
 }
 
 export interface SqliteStorageProviderOpts {
@@ -202,12 +266,17 @@ export class SqliteStorageProvider implements StorageProvider {
         doc_kind: write.metadata?.doc_kind ?? fallback.doc_kind,
       };
 
+      // USC primitive — caller-supplied or synthesized via resolveUsc
+      const usc = resolveUsc(write);
+
       this.db
         .prepare(
           `INSERT INTO versions
             (uri, version, author_id, summary, content_hash, content_bytes, created_at,
-             text_extract, headline, first_paragraph, word_count, doc_kind)
-           VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)`,
+             text_extract, headline, first_paragraph, word_count, doc_kind,
+             usc_spatial_s, usc_spatial_frame, usc_spatial_sigma,
+             usc_temporal_t, usc_temporal_sigma, usc_provenance, usc_tier)
+           VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?,  ?, ?, ?,  ?, ?, ?, ?)`,
         )
         .run(
           write.uri,
@@ -221,6 +290,13 @@ export class SqliteStorageProvider implements StorageProvider {
           meta.first_paragraph ?? null,
           meta.word_count ?? null,
           meta.doc_kind ?? null,
+          usc.spatial ? JSON.stringify(usc.spatial.s) : null,
+          usc.spatial?.frame ?? null,
+          usc.spatial?.σs ?? null,
+          usc.temporal.t,
+          usc.temporal.σt,
+          JSON.stringify(usc.provenance),
+          usc.tier,
         );
 
       this.db
@@ -308,12 +384,14 @@ export class SqliteStorageProvider implements StorageProvider {
     const row = this.db
       .prepare(
         `SELECT uri, version, author_id, summary, content_hash, content_bytes, created_at,
-                text_extract, headline, first_paragraph, word_count, doc_kind
+                text_extract, headline, first_paragraph, word_count, doc_kind,
+                usc_spatial_s, usc_spatial_frame, usc_spatial_sigma,
+                usc_temporal_t, usc_temporal_sigma, usc_provenance, usc_tier
          FROM versions WHERE uri = ? AND version = ?`,
       )
-      .get(uri, version) as Omit<VersionRecord, "workspace_id" | "embedding" | "semantic_text"> | undefined;
+      .get(uri, version) as UscVersionRow | undefined;
     if (!row) return null;
-    return { ...row, workspace_id: workspaceId, embedding: null, semantic_text: null };
+    return hydrateVersionRow(row, workspaceId);
   }
 
   async listVersions(workspaceId: string, uri: string): Promise<VersionRecord[]> {
@@ -321,11 +399,13 @@ export class SqliteStorageProvider implements StorageProvider {
     const rows = this.db
       .prepare(
         `SELECT uri, version, author_id, summary, content_hash, content_bytes, created_at,
-                text_extract, headline, first_paragraph, word_count, doc_kind
+                text_extract, headline, first_paragraph, word_count, doc_kind,
+                usc_spatial_s, usc_spatial_frame, usc_spatial_sigma,
+                usc_temporal_t, usc_temporal_sigma, usc_provenance, usc_tier
          FROM versions WHERE uri = ? ORDER BY version DESC`,
       )
-      .all(uri) as Omit<VersionRecord, "workspace_id" | "embedding" | "semantic_text">[];
-    return rows.map((r) => ({ ...r, workspace_id: workspaceId, embedding: null, semantic_text: null }));
+      .all(uri) as UscVersionRow[];
+    return rows.map((r) => hydrateVersionRow(r, workspaceId));
   }
 
   async updateVersionMetadata(
@@ -344,6 +424,26 @@ export class SqliteStorageProvider implements StorageProvider {
     if (patch.doc_kind !== undefined) { fields.push("doc_kind = ?"); values.push(patch.doc_kind); }
     // Note: embedding and semantic_text are not persisted in SQLite v1 — there's
     // no column for them. The Mongo provider stores both. Silently dropped here.
+    // USC fields persist via V7 columns when patch carries them.
+    if (patch.usc !== undefined) {
+      if (patch.usc === null) {
+        fields.push("usc_spatial_s = ?", "usc_spatial_frame = ?", "usc_spatial_sigma = ?",
+                    "usc_temporal_t = ?", "usc_temporal_sigma = ?", "usc_provenance = ?", "usc_tier = ?");
+        values.push(null, null, null, null, null, null, null);
+      } else {
+        fields.push("usc_spatial_s = ?", "usc_spatial_frame = ?", "usc_spatial_sigma = ?",
+                    "usc_temporal_t = ?", "usc_temporal_sigma = ?", "usc_provenance = ?", "usc_tier = ?");
+        values.push(
+          patch.usc.spatial ? JSON.stringify(patch.usc.spatial.s) : null,
+          patch.usc.spatial?.frame ?? null,
+          patch.usc.spatial?.σs ?? null,
+          patch.usc.temporal.t,
+          patch.usc.temporal.σt,
+          JSON.stringify(patch.usc.provenance),
+          patch.usc.tier,
+        );
+      }
+    }
     if (fields.length === 0) return false;
     values.push(uri, version);
     const r = this.db

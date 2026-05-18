@@ -197,6 +197,8 @@ export interface VersionRecord extends Version {
   // Phase 4+: the text that was actually embedded (for cache-busting if the
   // extraction algorithm changes). Usually `${name}\n${headline}\n${first_paragraph}`.
   semantic_text: string | null;
+  // USC Phase 1+: full primitive block. Nullable for legacy artifacts until backfill (Phase 4).
+  usc: UscPrimitiveBlock | null;
 }
 
 export interface VersionMetadataPatch {
@@ -207,6 +209,37 @@ export interface VersionMetadataPatch {
   doc_kind?: string | null;
   embedding?: number[] | null;
   semantic_text?: string | null;
+  /** USC primitive block — Phase 1+ of PLAN_usc_as_cv_substrate.md. Nullable; when
+   *  omitted, providers synthesize minimum-viable defaults (tier: cognitive,
+   *  temporal: now, spatial: null, provenance: derived from context). */
+  usc?: UscPrimitiveBlock | null;
+}
+
+/** USC primitive block carried on every artifact version.
+ *  See docs/SPEC_usc_protocol.md §4 for the canonical shape + conformance rules. */
+export interface UscPrimitiveBlock {
+  spatial: {
+    s: [number, number, number];
+    frame: string;
+    σs: number;
+  } | null;
+  temporal: {
+    t: string;        // ISO 8601 UTC
+    σt: number;       // seconds
+  };
+  provenance: {
+    source_type: string;          // e.g. "manual_upload", "agent_write", "slack_decision"
+    source_uri: string;           // stable external URL or identifier
+    derivation_chain?: Array<{
+      primitive_identifier: string;
+      platform?: string;          // omit for same-platform parents
+      relation: string;           // "informed-by" | "supersedes" | "cites" | ...
+    }>;
+    fidelity: "high" | "medium" | "low" | "projected";
+    captured_at: string;          // when this primitive was created in CV
+    captured_by: string;          // actor id of the agent/user that captured it
+  };
+  tier: "cognitive" | "temporal" | "spatial" | "agent";
 }
 
 // ─── Write request ─────────────────────────────────────────────────────────
@@ -224,6 +257,12 @@ export interface WriteRequest {
   // Optional metadata override. If omitted, extract_metadata.ts runs against the
   // content. Provide explicitly when re-importing already-extracted material.
   metadata?: VersionMetadataPatch;
+  /** Optional caller-supplied USC block. When omitted, providers synthesize
+   *  minimum-viable defaults (tier: cognitive | agent based on actor, temporal:
+   *  now, spatial: null, provenance: derived from source context). Adapters that
+   *  know their source (Slack adapter, Cascade ingest, etc.) supply this
+   *  explicitly to get accurate tier + provenance. */
+  usc?: UscPrimitiveBlock;
   // Optional: emit one or more events instead of the default artifact.created /
   // artifact.updated. Used by move + soft-delete code paths.
   customEvent?: Omit<ChangeEvent, "event_id" | "created_at">;

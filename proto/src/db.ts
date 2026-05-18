@@ -13,7 +13,28 @@ export function openDb(path: string): Database.Database {
   migrateToV4(db);
   migrateToV5(db);
   migrateToV6(db);
+  migrateToV7(db);
   return db;
+}
+
+// V7: USC primitive fields on versions. Nullable additions; legacy rows continue
+// to work. Phase 4 of PLAN_usc_as_cv_substrate.md backfills these from existing
+// metadata (temporal from created_at, tier=cognitive, spatial null, etc.).
+function migrateToV7(db: Database.Database): void {
+  const v = db.pragma("user_version", { simple: true }) as number;
+  if (v >= 7) return;
+  const cols = db.pragma("table_info(versions)") as Array<{ name: string }>;
+  const present = new Set(cols.map((c) => c.name));
+  if (!present.has("usc_spatial_s"))      db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_s TEXT`);     // JSON [x,y,z]
+  if (!present.has("usc_spatial_frame"))  db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_frame TEXT`);
+  if (!present.has("usc_spatial_sigma"))  db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_sigma REAL`);
+  if (!present.has("usc_temporal_t"))     db.exec(`ALTER TABLE versions ADD COLUMN usc_temporal_t TEXT`);     // ISO
+  if (!present.has("usc_temporal_sigma")) db.exec(`ALTER TABLE versions ADD COLUMN usc_temporal_sigma REAL`); // seconds
+  if (!present.has("usc_provenance"))     db.exec(`ALTER TABLE versions ADD COLUMN usc_provenance TEXT`);     // JSON
+  if (!present.has("usc_tier"))           db.exec(`ALTER TABLE versions ADD COLUMN usc_tier TEXT`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_versions_usc_tier ON versions(usc_tier)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_versions_usc_temporal_t ON versions(usc_temporal_t)`);
+  db.pragma("user_version = 7");
 }
 
 // V6: idempotency_keys — caches the response of a write request keyed on

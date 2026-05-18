@@ -40,6 +40,8 @@ import { createHash } from "node:crypto";
 import { extractMetadata } from "../../extract_metadata.js";
 import { EventBus } from "../../events.js";
 import { parseUri, type ChangeEvent } from "../../types.js";
+import { resolveUsc } from "../usc_defaults.js";
+import type { UscPrimitiveBlock } from "../types.js";
 import type {
   StorageProvider,
   HealthStatus,
@@ -102,6 +104,8 @@ interface VersionDoc {
   doc_kind: string | null;
   embedding: number[] | null;
   semantic_text: string | null;
+  /** USC primitive block. Nullable for legacy versions until Phase 4 backfill. */
+  usc: UscPrimitiveBlock | null;
 }
 
 interface EdgeDoc extends Edge {
@@ -254,6 +258,13 @@ export class MongoStorageProvider implements StorageProvider {
           weights: { name: 4, headline: 3, first_paragraph: 2, text_extract: 1 },
           default_language: "english",
         },
+      ),
+      // USC Phase 1: tier + temporal indexes for cross-tier query (sparse — only
+      // primitives with usc populated are indexed; legacy nulls skip). Sparse 2dsphere
+      // on usc.spatial.s defers to Phase 3 when spatial queries land.
+      this.versions.createIndex(
+        { workspace_id: 1, "usc.tier": 1, "usc.temporal.t": -1 },
+        { name: "ws_usc_tier_time", sparse: true },
       ),
 
       // edges: source and target lookups
@@ -512,6 +523,10 @@ export class MongoStorageProvider implements StorageProvider {
       );
     }
 
+    // USC primitive — caller-supplied or synthesized via resolveUsc.
+    // The shared usc_defaults helper makes Sqlite + Mongo produce identical defaults.
+    const usc = resolveUsc(write);
+
     await this.versions.insertOne(
       {
         workspace_id: workspaceId,
@@ -529,6 +544,7 @@ export class MongoStorageProvider implements StorageProvider {
         doc_kind: meta.doc_kind ?? null,
         embedding: meta.embedding ?? null,
         semantic_text: meta.semantic_text ?? null,
+        usc,
       },
       { session: session ?? undefined },
     );
@@ -628,7 +644,7 @@ export class MongoStorageProvider implements StorageProvider {
     const doc = await this.versions.findOne({ workspace_id: workspaceId, uri, version });
     if (!doc) return null;
     ensureWorkspace(workspaceId, doc, "getVersion");
-    return doc as VersionRecord;
+    return normalizeVersionDoc(doc);
   }
 
   async listVersions(workspaceId: string, uri: string): Promise<VersionRecord[]> {
@@ -638,7 +654,7 @@ export class MongoStorageProvider implements StorageProvider {
       .sort({ version: -1 })
       .toArray();
     ensureWorkspaceAll(workspaceId, docs, "listVersions");
-    return docs as VersionRecord[];
+    return docs.map(normalizeVersionDoc);
   }
 
   async updateVersionMetadata(
@@ -656,6 +672,7 @@ export class MongoStorageProvider implements StorageProvider {
     if (patch.doc_kind !== undefined) set.doc_kind = patch.doc_kind;
     if (patch.embedding !== undefined) set.embedding = patch.embedding;
     if (patch.semantic_text !== undefined) set.semantic_text = patch.semantic_text;
+    if (patch.usc !== undefined) set.usc = patch.usc;
     if (Object.keys(set).length === 0) return false;
     const r = await this.versions.updateOne(
       { workspace_id: workspaceId, uri, version },
@@ -1122,4 +1139,15 @@ function uriMatches(pattern: string, uri: string): boolean {
 function stripWs(edge: EdgeDoc): Edge {
   const { workspace_id: _ws, ...rest } = edge;
   return rest;
+}
+
+/** Normalize a raw Mongo version doc into a VersionRecord. Legacy versions written
+ *  before USC was wired in have `usc` absent; surface as null rather than undefined. */
+function normalizeVersionDoc(doc: VersionDoc & { _id?: unknown }): VersionRecord {
+  const { _id: _ignore, ...rest } = doc;
+  void _ignore;
+  return {
+    ...rest,
+    usc: rest.usc ?? null,
+  };
 }

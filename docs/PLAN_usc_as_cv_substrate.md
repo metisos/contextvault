@@ -482,9 +482,9 @@ If every team adds new tier labels (`cognitive/personal`, `cognitive/org`, `cogn
 
 ---
 
-## Open questions (need decision in Phase 0)
+## Open questions — DECIDED (Phase 0 complete, 2026-05-18)
 
-These were flagged in the in-conversation exploration; they all need answers before Phase 1 code lands.
+All 6 questions decided per the recommendations below; Phase 1 unblocked. Decisions are committed; revisiting them requires a follow-up plan doc.
 
 1. **What's the default `frame` for cognitive artifacts in a workspace with no spatial primitives?**
    - Option a: `null` everywhere (cleanest; queries with spatial filters just won't match cognitive artifacts)
