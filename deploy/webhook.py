@@ -107,12 +107,13 @@ def deploy():
         log("  systemctl start contextvault-web")
         subprocess.run(["systemctl", "start", "contextvault-web"], timeout=120)
 
-        # 4. CLI: rebuild dist (so the in-repo skill URL serves a fresh copy).
-        #    No service to restart — `cv` is run on-demand by users.
-        run(["npm", "ci"], 120, "cli npm ci", cwd=f"{REPO_DIR}/cli")
-        run(["npm", "run", "build"], 60, "cli build", cwd=f"{REPO_DIR}/cli")
+        # NOTE: the standalone cli/ package was folded into contextvault-client
+        # (see commit f7339a1, "feat(client): fold CLI into contextvault-client,
+        # retire cli/"). The daemon consumes contextvault-client from the npm
+        # registry via proto/package.json — `npm ci` on proto/ above pulls the
+        # published version. No local cli build step is needed on deploy.
 
-        log("Deploy complete — daemon + web restarted, cli rebuilt")
+        log("Deploy complete — daemon + web restarted")
     except Exception as e:
         log(f"Deploy ERROR: {type(e).__name__}: {e}")
     finally:
