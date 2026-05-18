@@ -21,7 +21,12 @@ export interface Artifact {
   name: string;
   content_type: string;
   head_version: number;
+  /** When the artifact was first created. Stable across version writes. */
   created_at: string;
+  /** When the artifact was most recently modified (latest version write OR move
+   *  OR soft-delete). Matches the latest version's created_at for new writes;
+   *  legacy artifacts have this backfilled to MAX(version.created_at) per V7. */
+  updated_at: string;
   deleted_at: string | null;
 }
 

@@ -41,6 +41,8 @@ import type {
   ProvenanceListOpts,
   SearchOpts,
   SearchHit,
+  UscQuery,
+  UscHit,
   WorkspaceCatalog,
   DeptCatalog,
   FolderCatalog,
@@ -52,6 +54,7 @@ import type {
   InvocationEnd,
 } from "../types.js";
 import { UnsupportedModeError } from "../types.js";
+import { cosine } from "../../embed/types.js";
 import type {
   Edge,
   Grant,
@@ -180,7 +183,7 @@ export class SqliteStorageProvider implements StorageProvider {
     assertWorkspaceUri(workspaceId, uri);
     const row = this.db
       .prepare(
-        `SELECT uri, name, content_type, head_version, created_at, deleted_at
+        `SELECT uri, name, content_type, head_version, created_at, updated_at, deleted_at
          FROM artifacts WHERE uri = ?`,
       )
       .get(uri) as ArtifactRecord | undefined;
@@ -201,7 +204,7 @@ export class SqliteStorageProvider implements StorageProvider {
 
     const rows = this.db
       .prepare(
-        `SELECT uri, name, content_type, head_version, created_at, deleted_at
+        `SELECT uri, name, content_type, head_version, created_at, updated_at, deleted_at
          FROM artifacts
          WHERE uri LIKE ?
            ${includeDeleted ? "" : "AND deleted_at IS NULL"}
@@ -235,17 +238,17 @@ export class SqliteStorageProvider implements StorageProvider {
         }
         this.db
           .prepare(
-            `INSERT INTO artifacts (uri, name, content_type, head_version, created_at)
-             VALUES (?, ?, ?, 1, ?)`,
+            `INSERT INTO artifacts (uri, name, content_type, head_version, created_at, updated_at)
+             VALUES (?, ?, ?, 1, ?, ?)`,
           )
-          .run(write.uri, write.create.name, write.contentType, now);
+          .run(write.uri, write.create.name, write.contentType, now, now);
         createdArtifact = true;
         newVersion = 1;
       } else {
         newVersion = existing.head_version + 1;
         this.db
-          .prepare(`UPDATE artifacts SET head_version = ?, deleted_at = NULL WHERE uri = ?`)
-          .run(newVersion, write.uri);
+          .prepare(`UPDATE artifacts SET head_version = ?, deleted_at = NULL, updated_at = ? WHERE uri = ?`)
+          .run(newVersion, now, write.uri);
       }
 
       // Extract metadata (or use caller-provided patch). extractMetadata only
@@ -335,7 +338,7 @@ export class SqliteStorageProvider implements StorageProvider {
   async softDelete(workspaceId: string, uri: string, actorId: string): Promise<void> {
     assertWorkspaceUri(workspaceId, uri);
     const now = nowIso();
-    this.db.prepare("UPDATE artifacts SET deleted_at = ? WHERE uri = ?").run(now, uri);
+    this.db.prepare("UPDATE artifacts SET deleted_at = ?, updated_at = ? WHERE uri = ?").run(now, now, uri);
     this.db
       .prepare(
         `INSERT INTO provenance (actor_id, operation, artifact_uri, created_at) VALUES (?, 'write', ?, ?)`,
@@ -354,7 +357,7 @@ export class SqliteStorageProvider implements StorageProvider {
     assertWorkspaceUri(workspaceId, fromUri);
     assertWorkspaceUri(workspaceId, toUri);
     const tx = this.db.transaction(() => {
-      this.db.prepare("UPDATE artifacts SET uri = ? WHERE uri = ?").run(toUri, fromUri);
+      this.db.prepare("UPDATE artifacts SET uri = ?, updated_at = ? WHERE uri = ?").run(toUri, nowIso(), fromUri);
       this.db.prepare("UPDATE versions SET uri = ? WHERE uri = ?").run(toUri, fromUri);
       this.db.prepare("UPDATE edges SET source_uri = ? WHERE source_uri = ?").run(toUri, fromUri);
       this.db.prepare("UPDATE edges SET target_uri = ? WHERE target_uri = ?").run(toUri, fromUri);
@@ -717,6 +720,77 @@ export class SqliteStorageProvider implements StorageProvider {
       if (out.length >= limit) break;
     }
     return out;
+  }
+
+  async uscQuery(workspaceId: string, q: UscQuery): Promise<UscHit[]> {
+    // Spatial queries not supported in v1 SQLite path (no spatial index;
+    // the Mongo provider is the production target). Fail loudly.
+    if (q.spatial) throw new UnsupportedModeError("usc:spatial", "SqliteStorageProvider");
+
+    const limit = Math.max(1, Math.min(q.limit ?? 10, 100));
+    const threshold = q.threshold ?? 0.05;
+    const orgPrefix = `ctx://${workspaceId}/`;
+
+    // Pre-filter by workspace + tier; pull rows that have USC populated.
+    const tiers = q.tier ? (Array.isArray(q.tier) ? q.tier : [q.tier]) : null;
+    const tierClause = tiers ? `AND usc_tier IN (${tiers.map(() => "?").join(",")})` : "";
+    const args: unknown[] = [orgPrefix + "%"];
+    if (tiers) args.push(...tiers);
+
+    const rows = this.db
+      .prepare(
+        `SELECT v.uri, v.usc_temporal_t, v.usc_temporal_sigma, v.usc_provenance, v.usc_tier,
+                a.name
+         FROM versions v
+         JOIN artifacts a ON a.uri = v.uri AND a.head_version = v.version
+         WHERE v.uri LIKE ? AND v.usc_tier IS NOT NULL AND a.deleted_at IS NULL ${tierClause}
+         LIMIT 5000`,
+      )
+      .all(...(args as never[])) as Array<{
+        uri: string;
+        usc_temporal_t: string;
+        usc_temporal_sigma: number;
+        usc_provenance: string;
+        usc_tier: string;
+        name: string;
+      }>;
+
+    // SQLite path doesn't store embeddings; semantic_text → 0 factor when asked.
+    const hits: UscHit[] = [];
+    for (const r of rows) {
+      let temporalFactor: number | null = null;
+      let dt_s: number | null = null;
+      if (q.temporal) {
+        const t_q = new Date(q.temporal.t_q).getTime();
+        const t_p = new Date(r.usc_temporal_t).getTime();
+        dt_s = Math.abs(t_q - t_p) / 1000;
+        const sigma2 = r.usc_temporal_sigma * r.usc_temporal_sigma + q.temporal.r_t * q.temporal.r_t;
+        temporalFactor = Math.exp(-(dt_s * dt_s) / (2 * sigma2));
+      }
+      const semanticFactor = q.semantic_text ? 0 : null;  // no embeddings in SQLite v1
+      const score = (temporalFactor ?? 1.0) * (q.semantic_text ? 0 : 1.0);
+      if (score < threshold) continue;
+      const okRes = await this.can(workspaceId, q.actorId, r.uri, "read");
+      if (!okRes.allowed) continue;
+      const provenance = JSON.parse(r.usc_provenance);
+      hits.push({
+        primitive: {
+          workspace_id: workspaceId,
+          uri: r.uri,
+          name: r.name,
+          tier: r.usc_tier as UscHit["primitive"]["tier"],
+          temporal: { t: r.usc_temporal_t, σt: r.usc_temporal_sigma },
+          spatial: null,
+          provenance,
+        },
+        match_score: score,
+        scoring: { spatial: null, temporal: temporalFactor, semantic: semanticFactor },
+        distances: { spatial_m: null, temporal_s: dt_s },
+      });
+    }
+    hits.sort((a, b) => b.match_score - a.match_score);
+    void cosine; // future: pre-load model + use here if SQLite ever adds embeddings
+    return hits.slice(0, limit);
   }
 
   // ─── Catalog ────────────────────────────────────────────────────────────

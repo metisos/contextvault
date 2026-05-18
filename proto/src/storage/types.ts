@@ -131,6 +131,15 @@ export interface StorageProvider {
    */
   search(workspaceId: string, opts: SearchOpts): Promise<SearchHit[]>;
 
+  /**
+   * USC cross-tier query (Phase 3 of PLAN_usc_as_cv_substrate.md, per SPEC §6.1).
+   * Matches primitives by spatial / temporal / tier / semantic_text factors using
+   * the Meridian match formula (SPEC §6.5). Mongo implements all factors;
+   * SQLite implements temporal + tier + semantic but throws
+   * UnsupportedModeError when a spatial factor is provided.
+   */
+  uscQuery(workspaceId: string, query: UscQuery): Promise<UscHit[]>;
+
   // ─── Catalog (hierarchical navigation) ───────────────────────────────────
   // High-level catalog builders. Implementations may delegate to the
   // backend-agnostic builder in proto/src/catalog.ts (passing in raw data
@@ -351,10 +360,62 @@ export interface SearchHit {
 }
 
 export class UnsupportedModeError extends Error {
-  constructor(mode: SearchMode, provider: string) {
+  constructor(mode: SearchMode | string, provider: string) {
     super(`Search mode '${mode}' is not supported by ${provider} provider`);
     this.name = "UnsupportedModeError";
   }
+}
+
+// ─── USC query types (Phase 3 / SPEC §6) ───────────────────────────────────
+
+export interface UscQuery {
+  spatial?: {
+    s_q: [number, number, number];
+    frame: string;
+    r_s: number;             // radius in meters
+  };
+  temporal?: {
+    t_q: string;             // ISO 8601 UTC
+    r_t: number;             // radius in seconds
+  };
+  tier?: "cognitive" | "temporal" | "spatial" | "agent" | Array<"cognitive" | "temporal" | "spatial" | "agent">;
+  semantic_text?: string;
+  source_type?: string | string[];
+  limit?: number;
+  threshold?: number;        // default 0.05 per Meridian
+  include_aspatial?: boolean; // default false — null-spatial primitives excluded from spatial queries
+  include_projected?: boolean; // default false — fidelity: projected primitives excluded
+  /** Required for permission filtering. */
+  actorId: string;
+}
+
+export interface UscHit {
+  primitive: {
+    workspace_id: string;
+    uri: string;
+    name: string;
+    tier: "cognitive" | "temporal" | "spatial" | "agent";
+    temporal: { t: string; σt: number };
+    spatial: { s: [number, number, number]; frame: string; σs: number } | null;
+    provenance: {
+      source_type: string;
+      source_uri: string;
+      fidelity: "high" | "medium" | "low" | "projected";
+      captured_at?: string;
+      captured_by?: string;
+    };
+  };
+  /** Per Meridian's formula in [0, 1]. */
+  match_score: number;
+  scoring: {
+    spatial: number | null;
+    temporal: number | null;
+    semantic: number | null;
+  };
+  distances: {
+    spatial_m: number | null;
+    temporal_s: number | null;
+  };
 }
 
 // ─── Catalog (hierarchical workspace navigation) ───────────────────────────

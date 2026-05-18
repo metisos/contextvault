@@ -162,6 +162,35 @@ async function main() {
     if (!has) throw new Error("ws_usc_tier_time index missing");
   });
 
+  // ── Phase 3: cross-tier USC query ─────────────────────────────────────
+  await step("uscQuery returns USC-shaped hits with match scores", async () => {
+    const hits = await provider.uscQuery(WS, {
+      actorId: ACTOR,
+      tier: "cognitive",
+      temporal: { t_q: "2026-05-15T14:15:00Z", r_t: 86400 * 7 }, // 7-day window
+      limit: 10,
+    });
+    if (hits.length === 0) throw new Error("expected at least one hit");
+    for (const h of hits) {
+      if (!h.primitive.usc?.temporal && !h.primitive.temporal) throw new Error("hit missing temporal");
+      if (typeof h.match_score !== "number" || h.match_score <= 0) throw new Error("invalid match_score");
+      if (h.primitive.tier !== "cognitive") throw new Error(`tier filter leaked: got ${h.primitive.tier}`);
+    }
+  });
+  await step("uscQuery with tier=agent isolates agent-tier writes", async () => {
+    const hits = await provider.uscQuery(WS, {
+      actorId: ACTOR, tier: "agent", limit: 10,
+    });
+    // We wrote opUri with default tier=agent; it should appear here
+    if (!hits.some((h) => h.primitive.tier === "agent")) throw new Error("no agent-tier hits found");
+  });
+  await step("uscQuery enforces workspace_id (cross-tenant query returns 0)", async () => {
+    const hits = await provider.uscQuery("ws-usc-smoke-other", {
+      actorId: ACTOR, tier: "cognitive", limit: 10,
+    });
+    if (hits.length !== 0) throw new Error(`cross-tenant query leaked ${hits.length} hits`);
+  });
+
   // ── Cleanup ──────────────────────────────────────────────────────────
   for (const c of ["artifacts","versions","edges","grants","actors","provenance"]) {
     try { await db.collection(c).deleteMany({ workspace_id: WS }); } catch {}

@@ -42,6 +42,7 @@ import { EventBus } from "../../events.js";
 import { parseUri, type ChangeEvent } from "../../types.js";
 import { resolveUsc } from "../usc_defaults.js";
 import type { UscPrimitiveBlock } from "../types.js";
+import { FederationRegistry, makeFederationRegistry } from "../federation/registry.js";
 import type {
   StorageProvider,
   HealthStatus,
@@ -58,6 +59,8 @@ import type {
   ProvenanceListOpts,
   SearchOpts,
   SearchHit,
+  UscQuery,
+  UscHit,
   WorkspaceCatalog,
   DeptCatalog,
   FolderCatalog,
@@ -85,6 +88,10 @@ interface ArtifactDoc {
   content_type: string;
   head_version: number;
   created_at: string;
+  /** Phase 1.7: last-modified time on the artifact itself. Set on every version
+   *  write, soft-delete, and move. Backfilled on read for legacy docs that
+   *  predate this field (see normalize helper). */
+  updated_at: string;
   deleted_at: string | null;
 }
 
@@ -191,6 +198,7 @@ export class MongoStorageProvider implements StorageProvider {
   private readonly db: Db;
   private readonly blobs: BlobBackend;
   private readonly events: EventBus;
+  private readonly federation: FederationRegistry = makeFederationRegistry();
 
   private artifacts!: Collection<ArtifactDoc>;
   private versions!: Collection<VersionDoc>;
@@ -377,6 +385,7 @@ export class MongoStorageProvider implements StorageProvider {
       content_type: doc.content_type,
       head_version: doc.head_version,
       created_at: doc.created_at,
+      updated_at: doc.updated_at ?? doc.created_at,  // back-compat for pre-V7 docs
       deleted_at: doc.deleted_at,
     };
   }
@@ -390,7 +399,8 @@ export class MongoStorageProvider implements StorageProvider {
       }
       filter.uri = { $regex: `^${escapeRegex(opts.prefix)}` };
     }
-    const sortField = opts.orderBy ?? "created_at";
+    // updated_at is the most natural sort for "recently active"; default to it.
+    const sortField = opts.orderBy === "uri" ? "uri" : opts.orderBy === "created_at" ? "created_at" : "updated_at";
     const docs = await this.artifacts
       .find(filter)
       .sort({ [sortField]: -1 })
@@ -405,6 +415,7 @@ export class MongoStorageProvider implements StorageProvider {
       content_type: d.content_type,
       head_version: d.head_version,
       created_at: d.created_at,
+      updated_at: d.updated_at ?? d.created_at,
       deleted_at: d.deleted_at,
     }));
   }
@@ -508,6 +519,7 @@ export class MongoStorageProvider implements StorageProvider {
           content_type: write.contentType,
           head_version: 1,
           created_at: now,
+          updated_at: now,
           deleted_at: null,
         },
         { session: session ?? undefined },
@@ -518,7 +530,7 @@ export class MongoStorageProvider implements StorageProvider {
       newVersion = existing.head_version + 1;
       await this.artifacts.updateOne(
         { workspace_id: workspaceId, uri: write.uri },
-        { $set: { head_version: newVersion, deleted_at: null } },
+        { $set: { head_version: newVersion, deleted_at: null, updated_at: now } },
         { session: session ?? undefined },
       );
     }
@@ -572,7 +584,7 @@ export class MongoStorageProvider implements StorageProvider {
     const now = new Date().toISOString();
     await this.artifacts.updateOne(
       { workspace_id: workspaceId, uri },
-      { $set: { deleted_at: now } },
+      { $set: { deleted_at: now, updated_at: now } },
     );
     const provId = await this.nextSeq(workspaceId, "provenance");
     await this.provenance.insertOne({
@@ -596,7 +608,7 @@ export class MongoStorageProvider implements StorageProvider {
       const run = async () => {
         await this.artifacts.updateOne(
           { workspace_id: workspaceId, uri: fromUri },
-          { $set: { uri: toUri } },
+          { $set: { uri: toUri, updated_at: new Date().toISOString() } },
           { session: session ?? undefined },
         );
         await this.versions.updateMany(
@@ -901,6 +913,26 @@ export class MongoStorageProvider implements StorageProvider {
       workspaceId,
       opts,
     );
+  }
+
+  async uscQuery(workspaceId: string, query: UscQuery): Promise<UscHit[]> {
+    const { uscQueryMongo } = await import("./usc_query.js");
+    // Fan out to federated remotes (Cascade, future Spatial Memory) in parallel
+    // with the local Mongo query. Empty remote list → local-only behaviour.
+    const [local, remote] = await Promise.all([
+      uscQueryMongo(this, this.versions as unknown as Parameters<typeof uscQueryMongo>[1], workspaceId, query),
+      this.federation.shouldFanOut(query) ? this.federation.fanOut(workspaceId, query) : Promise.resolve([] as UscHit[]),
+    ]);
+    // Fusion per SPEC §7.4: dedupe by (workspace_id, uri); keep highest match_score;
+    // global rank by match_score; limit.
+    const seen = new Map<string, UscHit>();
+    for (const h of [...local, ...remote]) {
+      const key = `${h.primitive.workspace_id}::${h.primitive.uri}`;
+      const existing = seen.get(key);
+      if (!existing || h.match_score > existing.match_score) seen.set(key, h);
+    }
+    const merged = [...seen.values()].sort((a, b) => b.match_score - a.match_score);
+    return merged.slice(0, Math.max(1, Math.min(query.limit ?? 10, 100)));
   }
 
   // ─── Catalog (Mongo-native, via shared aggregator) ──────────────────────

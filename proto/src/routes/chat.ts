@@ -95,6 +95,32 @@ const TOOLS: Anthropic.Tool[] = [
     },
   },
   {
+    name: "usc_query",
+    description:
+      "Cross-tier USC query. Use when the question involves time ('what happened last week'), location, " +
+      "or evidence from multiple sources (org knowledge + operating-environment events). Pass temporal " +
+      "{t_q, r_t} for time-windowed queries; tier filter for scoping. Today CV serves cognitive + agent " +
+      "tiers; federation to Cascade (temporal) + Spatial Memory (spatial) lands in Phase 6. For pure " +
+      "org-knowledge questions where time isn't relevant, prefer the simpler `search` tool.",
+    input_schema: {
+      type: "object",
+      properties: {
+        temporal: {
+          type: "object",
+          properties: {
+            t_q: { type: "string", description: "ISO 8601 UTC timestamp" },
+            r_t: { type: "number", description: "temporal radius in seconds" },
+          },
+          required: ["t_q", "r_t"],
+        },
+        tier: { type: "string", enum: ["cognitive", "temporal", "spatial", "agent"] },
+        semantic_text: { type: "string", description: "free-text semantic query" },
+        source_type: { type: "string", description: "filter by provenance source_type" },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+      },
+    },
+  },
+  {
     name: "create_artifact",
     description: "Create a new markdown artifact in this workspace. The URI is auto-built as ctx://{ws}/{domain}/{slug}.",
     input_schema: {
@@ -569,6 +595,22 @@ export function chatRouter(_opts: { db: Database; blobs: BlobStore; bus: EventBu
         } else if (tu.name === "traverse") {
           const rr = await execTraverse(input, { storage, org, actor: AGENT_ID });
           resultJson = JSON.stringify(rr); isError = !rr.ok;
+        } else if (tu.name === "usc_query") {
+          try {
+            const hits = await storage.uscQuery(org, {
+              actorId: AGENT_ID,
+              temporal: (input.temporal as { t_q: string; r_t: number } | undefined),
+              tier: input.tier as "cognitive" | "temporal" | "spatial" | "agent" | undefined,
+              semantic_text: input.semantic_text ? String(input.semantic_text) : undefined,
+              source_type: input.source_type ? String(input.source_type) : undefined,
+              limit: input.limit ? Number(input.limit) : undefined,
+            });
+            resultJson = JSON.stringify({ ok: true, hits, total: hits.length });
+            isError = false;
+          } catch (e) {
+            resultJson = JSON.stringify({ ok: false, error: "usc_query_failed", detail: (e as Error).message });
+            isError = true;
+          }
         } else {
           resultJson = JSON.stringify({ ok: false, error: "unknown_tool", detail: tu.name });
           isError = true;

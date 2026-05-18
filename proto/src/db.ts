@@ -17,23 +17,41 @@ export function openDb(path: string): Database.Database {
   return db;
 }
 
-// V7: USC primitive fields on versions. Nullable additions; legacy rows continue
-// to work. Phase 4 of PLAN_usc_as_cv_substrate.md backfills these from existing
-// metadata (temporal from created_at, tier=cognitive, spatial null, etc.).
+// V7: USC primitive fields on versions + artifacts.updated_at. Nullable
+// additions; legacy rows continue to work. Phase 4 of
+// PLAN_usc_as_cv_substrate.md backfills the USC fields from existing metadata.
+// updated_at backfills to created_at for legacy artifacts; new writes set it
+// to the latest version's created_at via commitWrite.
 function migrateToV7(db: Database.Database): void {
   const v = db.pragma("user_version", { simple: true }) as number;
   if (v >= 7) return;
-  const cols = db.pragma("table_info(versions)") as Array<{ name: string }>;
-  const present = new Set(cols.map((c) => c.name));
-  if (!present.has("usc_spatial_s"))      db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_s TEXT`);     // JSON [x,y,z]
-  if (!present.has("usc_spatial_frame"))  db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_frame TEXT`);
-  if (!present.has("usc_spatial_sigma"))  db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_sigma REAL`);
-  if (!present.has("usc_temporal_t"))     db.exec(`ALTER TABLE versions ADD COLUMN usc_temporal_t TEXT`);     // ISO
-  if (!present.has("usc_temporal_sigma")) db.exec(`ALTER TABLE versions ADD COLUMN usc_temporal_sigma REAL`); // seconds
-  if (!present.has("usc_provenance"))     db.exec(`ALTER TABLE versions ADD COLUMN usc_provenance TEXT`);     // JSON
-  if (!present.has("usc_tier"))           db.exec(`ALTER TABLE versions ADD COLUMN usc_tier TEXT`);
+  // versions: USC tuple fields
+  const vcols = db.pragma("table_info(versions)") as Array<{ name: string }>;
+  const vpresent = new Set(vcols.map((c) => c.name));
+  if (!vpresent.has("usc_spatial_s"))      db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_s TEXT`);
+  if (!vpresent.has("usc_spatial_frame"))  db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_frame TEXT`);
+  if (!vpresent.has("usc_spatial_sigma"))  db.exec(`ALTER TABLE versions ADD COLUMN usc_spatial_sigma REAL`);
+  if (!vpresent.has("usc_temporal_t"))     db.exec(`ALTER TABLE versions ADD COLUMN usc_temporal_t TEXT`);
+  if (!vpresent.has("usc_temporal_sigma")) db.exec(`ALTER TABLE versions ADD COLUMN usc_temporal_sigma REAL`);
+  if (!vpresent.has("usc_provenance"))     db.exec(`ALTER TABLE versions ADD COLUMN usc_provenance TEXT`);
+  if (!vpresent.has("usc_tier"))           db.exec(`ALTER TABLE versions ADD COLUMN usc_tier TEXT`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_versions_usc_tier ON versions(usc_tier)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_versions_usc_temporal_t ON versions(usc_temporal_t)`);
+  // artifacts: updated_at (Phase 1.7 — artifacts carry their own modification time)
+  const acols = db.pragma("table_info(artifacts)") as Array<{ name: string }>;
+  if (!acols.some((c) => c.name === "updated_at")) {
+    db.exec(`ALTER TABLE artifacts ADD COLUMN updated_at TEXT`);
+    // Backfill: for legacy rows, updated_at = max(version.created_at) for that uri,
+    // falling back to artifacts.created_at if no versions exist.
+    db.exec(`
+      UPDATE artifacts
+         SET updated_at = COALESCE(
+           (SELECT MAX(v.created_at) FROM versions v WHERE v.uri = artifacts.uri),
+           artifacts.created_at
+         )
+       WHERE updated_at IS NULL
+    `);
+  }
   db.pragma("user_version = 7");
 }
 

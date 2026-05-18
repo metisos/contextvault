@@ -20,6 +20,7 @@ import { workersRouter } from "./routes/workers.js";
 import { foldersRouter } from "./routes/folders.js";
 import { catalogRouter } from "./routes/catalog.js";
 import { searchRouter } from "./routes/search.js";
+import { uscRouter } from "./routes/usc.js";
 import { CatalogCache } from "./catalog.js";
 import { UI_HTML } from "./ui.js";
 import { getOpenApiSpec } from "contextvault-client/openapi";
@@ -114,6 +115,8 @@ export function makeServer(opts: {
   const catalogCache = new CatalogCache();
   app.use("/catalog", auth, org, catalogRouter({ db: routerOpts.db, bus: opts.bus, cache: catalogCache }));
   app.use("/search", auth, org, searchRouter({ db: routerOpts.db }));
+  // USC protocol endpoints (Phase 3 of PLAN_usc_as_cv_substrate.md, per SPEC §6)
+  app.use("/usc", auth, org, uscRouter({ db: routerOpts.db }));
 
   // Global / admin: not scoped to a single org. Auth-only.
   app.use("/actors", auth, idempotency, actorsRouter(routerOpts));
