@@ -61,9 +61,18 @@ async function main() {
   await client.connect();
   const db = client.db(MONGODB_DB);
 
-  // Wipe collections from prior runs (smoke is idempotent)
+  // ─── SAFETY GUARD ────────────────────────────────────────────────────
+  // History: 2026-05-18 — an earlier version of this script called
+  // db.collection(name).drop() which wiped PRODUCTION collections when the
+  // configured MONGODB_DB happened to be contextvault_db. Recovery required
+  // re-running migrate-sqlite-to-mongo + backfill-embeddings.
+  // Rule going forward: smokes NEVER drop collections; only delete by the
+  // smoke's own workspace_ids. The workspace ids MUST start with ws-smoke-.
+  if (!WS_A.startsWith("ws-smoke-") || !WS_B.startsWith("ws-smoke-")) {
+    throw new Error(`smoke workspace ids must start with 'ws-smoke-' (got ${WS_A}, ${WS_B})`);
+  }
   for (const name of ["artifacts", "versions", "edges", "grants", "actors", "provenance", "folder_metadata", "idempotency_keys", "agent_invocations", "counters"]) {
-    try { await db.collection(name).drop(); } catch { /* not present */ }
+    try { await db.collection(name).deleteMany({ workspace_id: { $in: [WS_A, WS_B] } }); } catch { /* not present */ }
   }
 
   const events = new EventBus();

@@ -36,6 +36,12 @@ async function main() {
   const client = new MongoClient(process.env.MONGODB_URI!);
   await client.connect();
   const db = client.db(process.env.MONGODB_DB ?? "contextvault_db");
+  // Safety guard (per 2026-05-18 incident): smoke workspace ids MUST start
+  // with ws-smoke- or ws-usc-smoke-. Without this, cleanup using a bad WS
+  // could accidentally widen and touch production. See sibling mongo-e2e-smoke.ts.
+  if (!WS.startsWith("ws-smoke") && !WS.startsWith("ws-usc-smoke")) {
+    throw new Error(`smoke workspace id must start with 'ws-smoke' or 'ws-usc-smoke' (got ${WS})`);
+  }
   for (const c of ["artifacts","versions","edges","grants","actors","provenance","folder_metadata","idempotency_keys","agent_invocations","counters"]) {
     try { await db.collection(c).deleteMany({ workspace_id: WS }); } catch {}
   }
