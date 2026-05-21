@@ -35,6 +35,7 @@ function shapeDoc(
   out.workspace_type =
     (data.workspace_type as WorkspaceType | undefined) ??
     (data.isDemo ? "demo" : "organization");
+  if (data.ownerActorId) out.ownerActorId = data.ownerActorId;
   if (data.createdAt?.toDate) out.createdAt = data.createdAt.toDate().toISOString();
   if (data.updatedAt?.toDate) out.updatedAt = data.updatedAt.toDate().toISOString();
   if (myRole) out.myRole = myRole;
@@ -127,44 +128,118 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const me = await verifyBearer(req);
   if (!me) return Response.json({ error: "unauthorized" }, { status: 401 });
-  const body = (await req.json().catch(() => ({}))) as { name?: string; description?: string };
+  const body = (await req.json().catch(() => ({}))) as {
+    name?: string;
+    description?: string;
+    workspace_type?: WorkspaceType;
+    /** Required for workspace_type === "agent": the operator's actor_id. The
+     * operator becomes the owner-member; the human creator becomes a viewer. */
+    ownerActorId?: string;
+    /** Required for workspace_type === "agent": display name for the operator
+     * in the Team Members view. Falls back to the actor_id if omitted. */
+    ownerDisplayName?: string;
+  };
   if (!body.name || body.name.trim().length === 0) {
     return Response.json({ error: "bad_request", reason: "name required" }, { status: 400 });
   }
+
+  const workspaceType: WorkspaceType =
+    body.workspace_type === "agent" || body.workspace_type === "personal"
+      ? body.workspace_type
+      : "organization";
+
+  // Agent workspaces require an operator id. Reject early so callers don't
+  // create a half-configured workspace.
+  if (workspaceType === "agent" && (!body.ownerActorId || body.ownerActorId.trim().length === 0)) {
+    return Response.json(
+      { error: "bad_request", reason: "ownerActorId required for workspace_type=agent" },
+      { status: 400 },
+    );
+  }
+
   const db = adminDb();
   const id = genWorkspaceId();
   const now = new Date();
-  const doc = {
+  const doc: Record<string, unknown> = {
     userId: me.uid,
     name: body.name.trim(),
     description: body.description?.trim() || "",
     isDemo: false,
-    workspace_type: "organization" as WorkspaceType,
+    workspace_type: workspaceType,
     createdAt: now,
     updatedAt: now,
-    operatorIds: [],
+    operatorIds: workspaceType === "agent" && body.ownerActorId ? [body.ownerActorId] : [],
     skills: [],
     goals: "",
   };
+  if (workspaceType === "agent" && body.ownerActorId) {
+    doc.ownerActorId = body.ownerActorId.trim();
+  }
   await db.collection("workspaces").doc(id).set(doc, { merge: true });
-  // Seed the owner member doc — every workspace must have one. This is what
-  // PR-C's daemon uses for isMember; without it the creator wouldn't even
-  // pass the dashboard's membership gate.
-  await db
-    .collection("workspaces")
-    .doc(id)
-    .collection("members")
-    .doc(me.uid)
-    .set({
-      memberId: me.uid,
-      member_type: "human",
-      role: "owner",
-      email: me.email || null,
-      added_by: me.uid,
-      added_at: now,
-    });
+
+  if (workspaceType === "agent" && body.ownerActorId) {
+    // Agent workspace member layout:
+    //   - The operator is the owner (member_type='operator')
+    //   - The human creator (the user) is added as a viewer member with
+    //     read-only access by default. They can browse what their operator
+    //     stores without accidentally writing to the agent's scratch space.
+    const operatorId = body.ownerActorId.trim();
+    await db
+      .collection("workspaces")
+      .doc(id)
+      .collection("members")
+      .doc(operatorId)
+      .set({
+        memberId: operatorId,
+        member_type: "operator",
+        role: "owner",
+        display_name: body.ownerDisplayName?.trim() || operatorId,
+        added_by: me.uid,
+        added_at: now,
+      });
+    await db
+      .collection("workspaces")
+      .doc(id)
+      .collection("members")
+      .doc(me.uid)
+      .set({
+        memberId: me.uid,
+        member_type: "human",
+        role: "member",
+        email: me.email || null,
+        added_by: me.uid,
+        added_at: now,
+      });
+  } else {
+    // Standard org/personal workspace: human creator is the owner.
+    await db
+      .collection("workspaces")
+      .doc(id)
+      .collection("members")
+      .doc(me.uid)
+      .set({
+        memberId: me.uid,
+        member_type: "human",
+        role: "owner",
+        email: me.email || null,
+        added_by: me.uid,
+        added_at: now,
+      });
+  }
+
   return Response.json(
-    { org: { id, userId: me.uid, name: doc.name, description: doc.description, isDemo: false, createdAt: now.toISOString() } },
+    {
+      org: {
+        id,
+        userId: me.uid,
+        name: doc.name as string,
+        description: doc.description as string,
+        isDemo: false,
+        workspace_type: workspaceType,
+        ownerActorId: doc.ownerActorId as string | undefined,
+        createdAt: now.toISOString(),
+      },
+    },
     { status: 201 },
   );
 }

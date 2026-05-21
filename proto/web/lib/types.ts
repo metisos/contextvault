@@ -4,9 +4,11 @@
 /** Personal = a user's solo "me" workspace (auto-bootstrapped on first sign-in,
  * single-member, no invites surfaced).  Organization = the shared/team
  * workspace (the existing pattern, supports invites + multi-owner).  Demo =
- * the public read-only "Helios Robotics" sample. The same schema underneath;
- * the distinction is UX and auto-bootstrap behavior. */
-export type WorkspaceType = "personal" | "organization" | "demo";
+ * the public read-only "Helios Robotics" sample.  Agent = a Digital Operator's
+ * own scratch space; the operator is the primary writer, the human owner gets
+ * read-only by default. The same schema underneath; the distinction is UX,
+ * auto-bootstrap behavior, and which actor type owns/writes. */
+export type WorkspaceType = "personal" | "organization" | "demo" | "agent";
 
 export interface Org {
   id: string;
@@ -14,8 +16,13 @@ export interface Org {
   name: string;
   description?: string;
   isDemo?: boolean;
-  /** Default "organization" for legacy workspaces; one "personal" per user. */
+  /** Default "organization" for legacy workspaces; one "personal" per user;
+   * "agent" workspaces are created from agentpattern when a DO opts in to
+   * having its own notes/decisions store. */
   workspace_type?: WorkspaceType;
+  /** For workspace_type === "agent": the operator's actor_id. The operator
+   * is the primary writer; member-management UI is hidden client-side. */
+  ownerActorId?: string;
   createdAt?: string;
   updatedAt?: string;
   // Company context — admin-edited prose injected into the agent's system prompt.

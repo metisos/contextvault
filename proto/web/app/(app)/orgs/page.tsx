@@ -97,16 +97,21 @@ export default function LobbyPage() {
     };
   }, []);
 
-  const { personal, organizations, demo } = useMemo(() => {
+  const { personal, organizations, agents, demo } = useMemo(() => {
     const list = orgs ?? [];
     // workspace_type "personal" is canonical, but fall back gracefully:
     // legacy workspaces (no workspace_type) are treated as organizations,
-    // demo workspace falls into its own bucket.
+    // demo workspace falls into its own bucket, agent workspaces are surfaced
+    // separately so the user can see their operators' notes at a glance.
     return {
       personal: list.find((o) => o.workspace_type === "personal") ?? null,
       organizations: list.filter(
-        (o) => !o.isDemo && o.workspace_type !== "personal",
+        (o) =>
+          !o.isDemo &&
+          o.workspace_type !== "personal" &&
+          o.workspace_type !== "agent",
       ),
+      agents: list.filter((o) => o.workspace_type === "agent"),
       demo: list.find((o) => o.isDemo) ?? null,
     };
   }, [orgs]);
@@ -131,7 +136,8 @@ export default function LobbyPage() {
   const eyebrowParts: string[] = [];
   if (personal) eyebrowParts.push("1 personal");
   if (organizations.length) eyebrowParts.push(`${organizations.length} org${organizations.length === 1 ? "" : "s"}`);
-  const allOwned = [...(personal ? [personal] : []), ...organizations];
+  if (agents.length) eyebrowParts.push(`${agents.length} operator${agents.length === 1 ? "" : "s"}`);
+  const allOwned = [...(personal ? [personal] : []), ...organizations, ...agents];
   const totalArtifacts = allOwned.reduce((n, w) => n + (w.stats?.artifactCount ?? 0), 0);
   if (totalArtifacts) eyebrowParts.push(`${totalArtifacts} artifacts`);
   if (demo) eyebrowParts.push("demo ready");
@@ -325,6 +331,22 @@ export default function LobbyPage() {
                 </form>
               )}
             </section>
+
+            {agents.length > 0 && (
+              <section className="cv-lobby-section">
+                <div className="cv-lobby-section-head">
+                  <h2 className="cv-lobby-section-title">Operators</h2>
+                  <span className="cv-lobby-section-meta">
+                    {`${agents.length} agent workspace${agents.length === 1 ? "" : "s"} · your DOs' notes`}
+                  </span>
+                </div>
+                <div className="cv-lobby-grid">
+                  {agents.map((o) => (
+                    <WorkspaceCard key={o.id} workspace={o} variant="org" />
+                  ))}
+                </div>
+              </section>
+            )}
 
             {demo && (
               <section className="cv-lobby-section">
