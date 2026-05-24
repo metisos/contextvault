@@ -39,7 +39,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ orgId: str
 
   const { member, workspaceData } = await lookupMember(orgId, me.uid);
   if (!workspaceData) return Response.json({ error: "not_found" }, { status: 404 });
-  if (!member || member.role !== "owner") {
+  // Agent workspaces (workspace_type === "agent") make the OPERATOR the owner-member
+  // and the human creator a viewer (see POST /api/orgs). A strict owner-only check
+  // would lock the human out of minting their own operator's bootstrap key — which
+  // is exactly what broke agent-workspace provisioning. Allow any member of an agent
+  // workspace to mint keys (the human controls their operator's private scratch space).
+  const isAgentWorkspace = workspaceData.workspace_type === "agent";
+  if (!member || (member.role !== "owner" && !isAgentWorkspace)) {
     return Response.json({ error: "forbidden", reason: "owner only" }, { status: 403 });
   }
   if (workspaceData.isDemo) {
