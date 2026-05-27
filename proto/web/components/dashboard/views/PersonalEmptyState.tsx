@@ -127,8 +127,8 @@ export function PersonalEmptyState() {
           }}
         >
           You can start by uploading files, or seed your vault with a handful of
-          starter spaces. Each one's a single welcome note in a named folder —
-          delete what you don't need; the structure is yours.
+          starter spaces. Each one&apos;s a single welcome note in a named folder —
+          delete what you don&apos;t need; the structure is yours.
         </p>
 
         <div className="cv-personal-starter-list">

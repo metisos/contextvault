@@ -30,23 +30,6 @@ function firstNameFor(email?: string | null): string | null {
   return first.charAt(0).toUpperCase() + first.slice(1);
 }
 
-function statLine(workspaces: OrgWithStats[]): string {
-  const totals = workspaces.reduce(
-    (acc, w) => {
-      if (!w.stats) return acc;
-      acc.artifacts += w.stats.artifactCount;
-      acc.edges += w.stats.edgeCount;
-      return acc;
-    },
-    { artifacts: 0, edges: 0 },
-  );
-  const parts: string[] = [];
-  parts.push(`${workspaces.length} workspace${workspaces.length === 1 ? "" : "s"}`);
-  if (totals.artifacts) parts.push(`${totals.artifacts} artifact${totals.artifacts === 1 ? "" : "s"}`);
-  if (totals.edges) parts.push(`${totals.edges} typed edges`);
-  return parts.join(" · ");
-}
-
 export default function LobbyPage() {
   const router = useRouter();
   const { user, signOut } = useAuth();

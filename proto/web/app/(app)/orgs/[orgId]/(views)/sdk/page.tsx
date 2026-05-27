@@ -426,7 +426,7 @@ curl https://contextvault.metisos.co/api/cv/catalog \\
         />
         <EndpointGroup
           title="Chat (MetisOS — workspace-grounded assistant)"
-          desc="Anthropic Claude Haiku 4.5 with tool-calling against the catalog. The agent reads the catalog every turn, never bodies (unless its tool calls them)."
+          desc="Vertex AI Gemini 3.1 Pro Preview with tool-calling against the catalog. The agent reads the catalog every turn, never bodies (unless its tool calls them)."
           endpoints={[
             ["POST", "/api/cv/chat", "Send a message; returns {reply, writes[], usage}"],
             ["GET", "/api/chat/history?orgId=...", "Fetch persisted chat history (Firestore)"],
@@ -718,11 +718,11 @@ es.onmessage = (m) => console.log('change:', JSON.parse(m.data));
 }
 
 function SelfHostTab() {
-  const setup = `# Quickest path: Docker.
+const setup = `# Quickest path: Docker.
 git clone https://github.com/metisos/context-vault
 cd context-vault
 cp .env.example .env
-# Edit .env: fill in your Firebase project + (optional) Anthropic/Arcade/Resend keys
+# Edit .env: fill in your Firebase project + optional Vertex/Arcade/Resend keys
 
 docker compose up -d
 open http://localhost:3010

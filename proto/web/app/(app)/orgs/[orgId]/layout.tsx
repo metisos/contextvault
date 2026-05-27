@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { use } from "react";
+import Link from "next/link";
 import { useOrg } from "@/lib/hooks/useOrg";
 import { DashboardProvider, useDashboard } from "@/contexts/DashboardContext";
 import { ChatProvider } from "@/contexts/ChatContext";
@@ -62,9 +63,9 @@ function DemoBanner() {
         You&apos;re viewing a sample workspace. Browse anything you like — uploads, edits, and
         agent actions are disabled.
       </span>
-      <a href="/orgs" className="cv-demo-banner-cta">
+      <Link href="/orgs" className="cv-demo-banner-cta">
         Create your own workspace →
-      </a>
+      </Link>
     </div>
   );
 }

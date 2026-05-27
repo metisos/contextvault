@@ -35,7 +35,7 @@ The product framing (deck-ready) is in `docs/MetisOS_OnePager.md` and `docs/Cont
 - **Web UI:** Next.js 16.2.6 (Turbopack) + React 19, ~1100 lines of `cv-*` CSS in `globals.css`. Browser → Next routes → daemon at `localhost:7777` via the `/api/cv/*` proxy.
 - **Tenancy / auth:** Firebase Auth (Email/Password + Google) + Firestore (`metisos-prod`). Workspaces, members (subcollection), invites, apiKeys, connectors, cliDevices, chat_messages all live in Firestore. Daemon checks membership via a 60s LRU cache.
 - **Headless-agent auth:** opaque `cv_<base64>` tokens (SHA-256 hashed at rest), Firestore-backed `apiKeys` subcollection. Daemon auth middleware forks on the `cv_` prefix → API-key path; everything else → Firebase ID-token path.
-- **AI integration:** Anthropic Claude Haiku 4.5 (`claude-haiku-4-5`) for MetisOS chat with prompt caching on the workspace catalog context. (Groq removed.) **Embeddings:** Nomic v1.5 local via `@xenova/transformers` (768-dim L2-normalized, asymmetric `search_document:` / `search_query:` prefixes). `EMBED_BACKEND=nomic` (default) | `noop` (tests).
+- **AI integration:** Google Vertex AI Gemini for MetisOS chat, aligned with the main MetisOS platform. Defaults: `USE_VERTEX_AI=true`, project `metisos-prod`, location `global`, model `gemini-3.1-pro-preview`. **Embeddings:** Nomic v1.5 local via `@xenova/transformers` (768-dim L2-normalized, asymmetric `search_document:` / `search_query:` prefixes). `EMBED_BACKEND=nomic` (default) | `noop` (tests).
 - **Email:** Resend (verified `metisos.co` domain, sharing Atlas's key for now) for member-invite transactional email.
 - **External integrations:** Arcade.dev for managed OAuth (Google Drive bulk import; Notion/Slack queued). Tools used: `GoogleDrive.SearchFiles`, `GoogleDrive.DownloadFile`, `GoogleDrive.GenerateGoogleFilePickerUrl`.
 - **CLI:** `contextvault-cli` (ESM bundle ~57 KB) — commander.js + `@inquirer/prompts` for the interactive menu, chokidar for `cv watch`, `open` for browser auto-launch on `cv login` (device-flow auth).
@@ -153,7 +153,7 @@ proto/             # TypeScript daemon (contextvault-daemon)
 │       ├── catalog.ts    # GET /, /stats, /dept/:dept, /folder/:path
 │       ├── search.ts     # FTS5 BM25 search
 │       ├── folders.ts    # folder_metadata CRUD (owner-edited descriptions)
-│       ├── chat.ts       # /chat — MetisOS via Claude Haiku 4.5 + prompt caching
+│       ├── chat.ts       # /chat — MetisOS via Vertex Gemini + catalog navigation tools
 │       ├── workers.ts    # /workers /operators /agents — org-scoped
 │       ├── subscriptions.ts  # SSE feed
 │       └── provenance.ts, actors.ts, permissions.ts
@@ -217,6 +217,7 @@ docker-compose.yml            # `cv-data` volume; reads .env
 docs/              # Strategic + technical docs (see docs module)
 ├── PLAN_dashboard_integration.md       # Phase 4-6 plan — shipped
 ├── PLAN_phase5_metisos_chat.md         # Anthropic Haiku migration — shipped
+├── PLAN_vertex_gemini_chat.md          # Vertex Gemini migration — shipped 2026-05-27
 ├── PLAN_agent_protocol.md              # hierarchical catalog substrate — shipped
 ├── AGENT_PROTOCOL.md                   # external-facing protocol spec
 ├── PLAN_lobby_arcade_bulk.md           # PR-A + PR-B — shipped
@@ -248,7 +249,7 @@ drafts/            # Work-in-progress: spec-edges proposal, visual prompts
 | `proto/web/` | Next.js dashboard — run with `npm run dev` (port 3010 in this repo) |
 | `proto/scripts/seed-demo-content.ts` | Seed the 100-artifact Helios Robotics demo workspace |
 | `proto/scripts/migrate-workspaces-to-members.ts` | One-shot: backfill `members` subdocs for legacy single-owner workspaces |
-| `proto/src/routes/chat.ts` | MetisOS — Claude Haiku 4.5 chat with prompt caching + catalog navigation tools |
+| `proto/src/routes/chat.ts` | MetisOS — Vertex Gemini chat with catalog navigation tools |
 | `cli/src/index.ts` | CLI entrypoint (`contextvault-cli` → `cv` binary). No args → interactive menu. |
 | `Dockerfile` + `docker-compose.yml` | Self-host bring-up. `docker compose up -d` boots the full stack. |
 | `docs/RELEASE.md` | v0.1.0 release checklist — npm publish, Docker push, Drive test |
@@ -557,4 +558,3 @@ End-to-end implementation across two parts: first the plan + cloud-side scaffold
 <!-- rosetta:last-updated:2026-05-18 -->
 <!-- rosetta:session:storage-provider-and-semantic-layer-full-ship -->
 <!-- rosetta:next-review:after the first real customer workload hits the Mongo path (signups via the cloud daemon) — at that point we'll know whether per-tenant blob prefix dedup loss matters, whether catalog cache invalidation needs refinement, and whether the in-process cosine scan stays under 100ms at real workspace sizes -->
-

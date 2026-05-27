@@ -4,24 +4,32 @@
 //   1. Ensure MetisOS actor exists in this workspace (idempotent).
 //   2. Ensure MetisOS has read+write on ctx://{ws}/** in this workspace.
 //   3. Build the workspace catalog via req.storage (works in SQLite + Mongo).
-//   4. Send to Anthropic with the cached workspace-context block + tool defs.
-//   5. Loop on tool_use blocks (max N) — tool dispatchers call req.storage.
+//   4. Send to Gemini on Vertex AI with the workspace-context block + tool defs.
+//   5. Loop on functionCall blocks (max N) — tool dispatchers call req.storage.
 //   6. Return final assistant text + writes performed.
 
 import { Router } from "express";
 import type { Database } from "better-sqlite3";
-import { randomUUID } from "node:crypto";
-import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI, Type } from "@google/genai";
+import type { FunctionDeclaration, GenerateContentResponse } from "@google/genai";
 import { BlobStore } from "../blobstore.js";
 import { badRequest, errorResponse } from "../lib/errors.js";
 import { EventBus } from "../events.js";
-import type { ChangeEvent } from "../types.js";
 import { extractText, isExtractable } from "../extract.js";
 import type { StorageProvider, SearchHit } from "../storage/types.js";
 import type { WorkspaceCatalog, DeptCatalog, FolderCatalog } from "../storage/types.js";
 
-const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
-const MODEL = process.env.ANTHROPIC_MODEL ?? "claude-haiku-4-5";
+const USE_VERTEX_AI = process.env.USE_VERTEX_AI !== "false";
+const GCP_PROJECT =
+  process.env.GCP_PROJECT_ID ||
+  process.env.GCP_PROJECT ||
+  process.env.GOOGLE_CLOUD_PROJECT ||
+  "metisos-prod";
+const GCP_LOCATION =
+  process.env.GCP_LOCATION ||
+  process.env.GOOGLE_CLOUD_LOCATION ||
+  "global";
+const MODEL = process.env.GEMINI_MODEL ?? "gemini-3.1-pro-preview";
 const MAX_TOOL_ITERATIONS = 8;
 const MAX_OUTPUT_TOKENS = 4096;
 const AGENT_ID = "metisos";
@@ -46,7 +54,35 @@ Be concise and direct — short paragraphs or short bullets, not essays. Cite UR
 
 Edge types in this vault: \`cites\`, \`derives\`, \`supersedes\`, \`contains\`, \`implements\`, \`informed-by\`, \`flagged-for-review\`. Use them to trace decisions across departments.`;
 
-const TOOLS: Anthropic.Tool[] = [
+type JsonSchema = {
+  type?: string;
+  description?: string;
+  properties?: Record<string, JsonSchema>;
+  required?: string[];
+  items?: JsonSchema;
+  enum?: string[];
+  minimum?: number;
+  maximum?: number;
+};
+
+type ChatTool = {
+  name: string;
+  description: string;
+  input_schema: JsonSchema;
+};
+
+type GeminiPart = {
+  text?: string;
+  functionCall?: { name?: string; args?: Record<string, unknown> };
+  functionResponse?: { name?: string; response?: Record<string, unknown> };
+};
+
+type GeminiContent = {
+  role: "user" | "model";
+  parts: GeminiPart[];
+};
+
+const TOOLS: ChatTool[] = [
   {
     name: "list_folder",
     description: "List contents of a folder when the catalog only shows artifact counts. Use folder_path like 'engineering/auth-design'.",
@@ -149,6 +185,94 @@ const TOOLS: Anthropic.Tool[] = [
     },
   },
 ];
+
+function createGeminiClient(): GoogleGenAI | null {
+  if (USE_VERTEX_AI) {
+    return new GoogleGenAI({
+      vertexai: true,
+      project: GCP_PROJECT,
+      location: GCP_LOCATION,
+    });
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  return new GoogleGenAI({ apiKey });
+}
+
+function jsonSchemaToGemini(schema: JsonSchema | undefined): Record<string, unknown> {
+  if (!schema) return { type: Type.OBJECT, properties: {} };
+
+  const out: Record<string, unknown> = {};
+  const type = schema.type?.toLowerCase();
+  if (type) {
+    out.type =
+      type === "object" ? Type.OBJECT :
+      type === "string" ? Type.STRING :
+      type === "number" ? Type.NUMBER :
+      type === "integer" ? Type.INTEGER :
+      type === "boolean" ? Type.BOOLEAN :
+      type === "array" ? Type.ARRAY :
+      Type.STRING;
+  }
+  if (schema.description) out.description = schema.description;
+  if (schema.required) out.required = schema.required;
+  if (schema.enum) out.enum = schema.enum;
+  if (schema.minimum != null) out.minimum = schema.minimum;
+  if (schema.maximum != null) out.maximum = schema.maximum;
+  if (schema.properties) {
+    const props: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(schema.properties)) {
+      props[key] = jsonSchemaToGemini(value);
+    }
+    out.properties = props;
+  }
+  if (schema.items) out.items = jsonSchemaToGemini(schema.items);
+  return out;
+}
+
+function toolToFunctionDeclaration(tool: ChatTool): FunctionDeclaration {
+  return {
+    name: tool.name,
+    description: tool.description,
+    parameters: jsonSchemaToGemini(tool.input_schema),
+  };
+}
+
+const FUNCTION_DECLARATIONS = TOOLS.map(toolToFunctionDeclaration);
+
+function extractFunctionCalls(response: GenerateContentResponse): Array<{ name: string; args: Record<string, unknown> }> {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const parts = response.candidates?.[0]?.content?.parts as GeminiPart[] | undefined;
+  for (const part of parts ?? []) {
+    if (part.functionCall?.name) {
+      calls.push({
+        name: part.functionCall.name,
+        args: part.functionCall.args ?? {},
+      });
+    }
+  }
+  const topLevel = (response as GenerateContentResponse & {
+    functionCalls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+  }).functionCalls;
+  if (calls.length === 0 && topLevel?.length) {
+    for (const call of topLevel) {
+      if (call.name) calls.push({ name: call.name, args: call.args ?? {} });
+    }
+  }
+  return calls;
+}
+
+function modelContentFromResponse(response: GenerateContentResponse): GeminiContent {
+  const content = response.candidates?.[0]?.content as GeminiContent | undefined;
+  if (content?.parts?.length) return { role: "model", parts: content.parts };
+  return { role: "model", parts: [{ text: response.text ?? "" }] };
+}
+
+function vertexErrorStatus(e: unknown): number {
+  const status = (e as { status?: number; code?: number })?.status ?? (e as { status?: number; code?: number })?.code;
+  return typeof status === "number" && status >= 400 && status < 600 ? status : 502;
+}
 
 type ToolResult = { ok: boolean; uri?: string; error?: string; detail?: unknown };
 
@@ -469,9 +593,9 @@ async function execAddEdge(
 
 type ClientMessage = { role: "user" | "assistant"; content: string };
 
-function normalizeMessages(input: unknown): Anthropic.MessageParam[] | null {
+function normalizeMessages(input: unknown): GeminiContent[] | null {
   if (!Array.isArray(input)) return null;
-  const out: Anthropic.MessageParam[] = [];
+  const out: GeminiContent[] = [];
   for (const m of input) {
     if (!m || typeof m !== "object" ||
         ((m as ClientMessage).role !== "user" && (m as ClientMessage).role !== "assistant")) {
@@ -479,21 +603,24 @@ function normalizeMessages(input: unknown): Anthropic.MessageParam[] | null {
     }
     const cm = m as ClientMessage;
     if (typeof cm.content !== "string") return null;
-    out.push({ role: cm.role, content: cm.content });
+    out.push({
+      role: cm.role === "assistant" ? "model" : "user",
+      parts: [{ text: cm.content }],
+    });
   }
   return out;
 }
 
 export function chatRouter(_opts: { db: Database; blobs: BlobStore; bus: EventBus }): Router {
   const r = Router();
-  const client = ANTHROPIC_KEY ? new Anthropic({ apiKey: ANTHROPIC_KEY }) : null;
+  const client = createGeminiClient();
   void AGENT_DESCRIPTION; // metadata used in admin views; not surfaced here
 
   r.post("/", async (req, res) => {
     if (!client) {
       return errorResponse(res, {
-        code: "no_anthropic_key",
-        message: "Daemon was started without ANTHROPIC_API_KEY in env",
+        code: "no_gemini_credentials",
+        message: "Daemon was started with USE_VERTEX_AI=false but no GEMINI_API_KEY is configured",
         status: 503,
       });
     }
@@ -510,51 +637,43 @@ export function chatRouter(_opts: { db: Database; blobs: BlobStore; bus: EventBu
     const { contextText, artifactCount, edgeCount } = await buildVaultIndex(storage, AGENT_ID, orgObj);
     const fullContext = `${companyContext}\n\n${contextText}`;
 
-    const system: Anthropic.TextBlockParam[] = [
-      { type: "text", text: SYSTEM_PREAMBLE },
-      { type: "text", text: fullContext, cache_control: { type: "ephemeral" } },
-    ];
+    const systemInstruction = `${SYSTEM_PREAMBLE}\n\n${fullContext}`;
 
-    const conversation: Anthropic.MessageParam[] = [...messages];
+    const conversation: GeminiContent[] = [...messages];
     const writesPerformed: Array<{ tool: string; ok: boolean; uri?: string; detail?: unknown }> = [];
     let cacheReadTokens = 0, cacheWriteTokens = 0, inputTokens = 0, outputTokens = 0;
 
     for (let iter = 0; iter < MAX_TOOL_ITERATIONS; iter++) {
-      let response: Anthropic.Message;
+      let response: GenerateContentResponse;
       try {
-        response = await client.messages.create({
+        response = await client.models.generateContent({
           model: MODEL,
-          max_tokens: MAX_OUTPUT_TOKENS,
-          system,
-          tools: TOOLS,
-          messages: conversation,
+          contents: conversation,
+          config: {
+            systemInstruction,
+            maxOutputTokens: MAX_OUTPUT_TOKENS,
+            tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+          },
         });
       } catch (e: unknown) {
-        if (e instanceof Anthropic.APIError) {
-          return errorResponse(res, {
-            code: "anthropic_error",
-            message: e.message,
-            status: 502,
-            context: { upstream_status: e.status },
-          });
-        }
-        return errorResponse(res, { code: "anthropic_unreachable", message: String(e), status: 502 });
+        return errorResponse(res, {
+          code: "vertex_gemini_error",
+          message: e instanceof Error ? e.message : String(e),
+          status: vertexErrorStatus(e),
+          context: { provider: "vertex", project: GCP_PROJECT, location: GCP_LOCATION, model: MODEL },
+        });
       }
 
-      cacheReadTokens += response.usage.cache_read_input_tokens ?? 0;
-      cacheWriteTokens += response.usage.cache_creation_input_tokens ?? 0;
-      inputTokens += response.usage.input_tokens;
-      outputTokens += response.usage.output_tokens;
+      const usage = response.usageMetadata;
+      cacheReadTokens += usage?.cachedContentTokenCount ?? 0;
+      cacheWriteTokens += 0;
+      inputTokens += usage?.promptTokenCount ?? 0;
+      outputTokens += usage?.candidatesTokenCount ?? 0;
 
-      const toolUses: Anthropic.ToolUseBlock[] = [];
-      let textReply = "";
-      for (const block of response.content) {
-        if (block.type === "text") textReply += block.text;
-        else if (block.type === "tool_use") toolUses.push(block);
-      }
+      const toolUses = extractFunctionCalls(response);
+      const textReply = response.text ?? "";
 
-      if (toolUses.length === 0 || response.stop_reason === "end_turn") {
-        const _evt: ChangeEvent | undefined = undefined; void _evt; void randomUUID;
+      if (toolUses.length === 0) {
         return res.json({
           reply: textReply,
           context_artifacts: artifactCount,
@@ -569,11 +688,11 @@ export function chatRouter(_opts: { db: Database; blobs: BlobStore; bus: EventBu
         });
       }
 
-      conversation.push({ role: "assistant", content: response.content });
+      conversation.push(modelContentFromResponse(response));
 
-      const toolResults: Anthropic.ToolResultBlockParam[] = [];
+      const toolResults: GeminiPart[] = [];
       for (const tu of toolUses) {
-        const input = tu.input as Record<string, unknown>;
+        const input = tu.args;
         let resultJson: string, isError = false;
         if (tu.name === "create_artifact") {
           const rr = await execCreateArtifact(input, { storage, org });
@@ -615,9 +734,14 @@ export function chatRouter(_opts: { db: Database; blobs: BlobStore; bus: EventBu
           resultJson = JSON.stringify({ ok: false, error: "unknown_tool", detail: tu.name });
           isError = true;
         }
-        toolResults.push({ type: "tool_result", tool_use_id: tu.id, content: resultJson, is_error: isError });
+        toolResults.push({
+          functionResponse: {
+            name: tu.name,
+            response: isError ? { error: resultJson } : { result: resultJson },
+          },
+        });
       }
-      conversation.push({ role: "user", content: toolResults });
+      conversation.push({ role: "user", parts: toolResults });
     }
 
     return res.json({

@@ -9,7 +9,7 @@ This guide gets the full Context Vault stack — daemon + web UI — running on 
 | Vault storage (SQLite + blobs) | **Your machine** | Ours |
 | Web UI + API routes | Your machine | Ours |
 | Firebase (auth + workspace metadata) | Still cloud (v1) | Cloud |
-| Anthropic / Arcade / Resend keys | Yours | Ours |
+| Vertex Gemini / Arcade / Resend keys | Yours | Ours |
 | Cost | Free, your hardware | Free during alpha |
 
 > **v1 caveat:** Self-host still depends on Firebase for sign-in and for the small set of metadata that lives in Firestore (workspaces, members, invites, apiKeys, connectors). A fully-local mode that drops Firebase is on the roadmap — not in this release.
@@ -20,7 +20,7 @@ This guide gets the full Context Vault stack — daemon + web UI — running on 
 - A Firebase project — free tier is fine. You need:
   - A web app config (API key, sender ID, app ID)
   - A service-account JSON for the Admin SDK
-- (Optional) An Anthropic API key for the MetisOS chat assistant
+- (Optional) Vertex AI access for the MetisOS chat assistant. Defaults match MetisOS production: `metisos-prod`, `global`, `gemini-3.1-pro-preview`.
 - (Optional) An Arcade.dev API key for Drive imports
 - (Optional) A Resend API key for member-invite emails
 
@@ -87,7 +87,10 @@ cv daemon start
 | `FIREBASE_APP_ID` | Yes | Web SDK app id |
 | `FIREBASE_ADMIN_JSON` | Yes | Absolute path to your service-account JSON |
 | `PUBLIC_BASE_URL` | Yes | `http://localhost:3010` for local; your https URL if reverse-proxied |
-| `ANTHROPIC_API_KEY` | No | Enables the MetisOS chat assistant |
+| `USE_VERTEX_AI` | No | Defaults to `true`. Uses Google Vertex AI for the MetisOS chat assistant. |
+| `GCP_LOCATION` | No | Defaults to `global` for `gemini-3.1-pro-preview`. |
+| `GEMINI_MODEL` | No | Defaults to `gemini-3.1-pro-preview`. |
+| `GEMINI_API_KEY` | No | Only needed when `USE_VERTEX_AI=false` for local API-key mode. |
 | `ARCADE_API_KEY` | No | Enables the Import view (Drive, Notion when available) |
 | `RESEND_API_KEY` | No | Sends member-invite emails. Without it, invites are still created — owner copies the link manually. |
 | `RESEND_FROM_EMAIL` | No | Defaults to `Context Vault <noreply@example.com>`. Use a verified domain. |

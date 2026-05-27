@@ -247,3 +247,14 @@ Shipped the full dual-backend architecture in one session. Plan + status + runbo
 - **Mongo cleanup pattern in smoke scripts.** Drop collections before the test run, NOT after — if a previous run crashed midway, cleanup-on-exit never executed. `for (const c of [...]) try { await db.collection(c).drop() } catch {}` at the top of `main()` makes runs idempotent without affecting other workspaces (the smoke uses dedicated `ws-smoke-*` IDs that don't collide with real data).
 
 - **Rich types crossing the Collection boundary need careful casting.** Mongo driver's `Collection<T>` isn't covariant. When `hybrid.ts` accepts a `Collection<Document>` but the provider passes `Collection<VersionDoc>`, you need `as unknown as Parameters<typeof hybridSearch>[1]` at the call site. Don't fight it — the boundary cast is cheaper than the alternative (every helper specialized on the full doc type).
+
+### 2026-05-27 | codex — Vertex Gemini chat migration
+
+Context Vault chat now uses Google Vertex AI through `@google/genai`, aligned with the main MetisOS platform. Defaults are `USE_VERTEX_AI=true`, project `metisos-prod`, location `global`, model `gemini-3.1-pro-preview`. The implementation plan is `docs/PLAN_vertex_gemini_chat.md`.
+
+Important carry-forward:
+
+- `proto/src/routes/chat.ts` is still the only daemon chat route and still uses `req.storage` for every tool. Actor identity remains `metisos`; provenance behavior is unchanged.
+- Anthropic prompt caching was removed from this route. The public `/chat` response still returns the old `usage` object shape for frontend compatibility; Gemini usage maps `promptTokenCount` → `input_tokens` and `candidatesTokenCount` → `output_tokens`.
+- Gemini tool calls use `functionDeclarations` and tool results use `functionResponse`. Preserve `response.candidates[0].content` when appending model turns so Gemini function-call metadata stays intact across tool-loop iterations.
+- `GEMINI_API_KEY` is only for `USE_VERTEX_AI=false` local/API-key mode. Production should use Vertex credentials on `metisos-prod`.

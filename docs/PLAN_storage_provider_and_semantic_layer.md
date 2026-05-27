@@ -567,7 +567,7 @@ PRs:
 - **7.2** Metrics: structured logs with workspace_id + latency on every StorageProvider call. Optionally a Prometheus exporter.
 - **7.3** Backup/restore runbook in `docs/SELFHOST.md` (Mongo: Atlas continuous backups, included; GCS: lifecycle rule for nearline storage after 90 days).
 - **7.4** Alerting: PagerDuty or email on Atlas connection failures, GCS 5xx rate, embedding pipeline failures.
-- **7.5** Cost dashboard: Atlas usage + GCS storage + GCS egress + Anthropic (chat). Update monthly.
+- **7.5** Cost dashboard: Atlas usage + GCS storage + GCS egress + Vertex Gemini (chat). Update monthly.
 
 **Exit criteria:** runbook reviewed; alerts firing in test; cost projection for 12 months at current growth rate.
 
