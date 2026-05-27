@@ -2816,6 +2816,10 @@ body[data-app="dashboard"] { height: 100vh; overflow: hidden; }
   cursor: pointer;
   transition: background 120ms;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: baseline;
   text-decoration: none;
 }
 .cv-chat-cite:hover:not(:disabled) {

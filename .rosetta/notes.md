@@ -12,6 +12,10 @@ Learnings from AI coding agents working in this codebase. Humans review periodic
 <!-- AGENTS: Append new entries below. Do not edit existing entries. -->
 <!-- Format: ### YYYY-MM-DD | agent-name -->
 
+### 2026-05-27 | codex — chat Markdown citation rendering
+
+MetisOS chat assistant messages render through `proto/web/components/dashboard/MarkdownMessage.tsx` with `react-markdown` + `remark-gfm`. Raw `ctx://...` references are preprocessed into `#cite:ctx://...` sentinel links so the custom `<a>` renderer can turn them into vault citation buttons. Important edge case: do not run the raw URI linkifier inside existing Markdown links or code spans, and include percent-encoded path characters (`%20`) in the URI regex. Otherwise already-linkified citations like `[label](#cite:ctx://...)` can be corrupted and shown literally in the narrow chat rail.
+
 ### 2026-05-10 | claude-opus-4-7 — dashboard PLAN Phase 4 (full) shipped
 
 All five views built end-to-end against live daemon + Firestore. 28 new files in `proto/web/`. `npm run build` passes (Next.js 16.2.6 / React 19, Turbopack), typecheck clean, lint clean (0 errors, 0 warnings). Daemon was not running during the build — runtime smoke-test against `localhost:7777` is still pending.

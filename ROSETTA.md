@@ -218,6 +218,7 @@ docs/              # Strategic + technical docs (see docs module)
 ├── PLAN_dashboard_integration.md       # Phase 4-6 plan — shipped
 ├── PLAN_phase5_metisos_chat.md         # Anthropic Haiku migration — shipped
 ├── PLAN_vertex_gemini_chat.md          # Vertex Gemini migration — shipped 2026-05-27
+├── PLAN_chat_markdown_rendering.md     # MetisOS chat Markdown/citation rendering fix
 ├── PLAN_agent_protocol.md              # hierarchical catalog substrate — shipped
 ├── AGENT_PROTOCOL.md                   # external-facing protocol spec
 ├── PLAN_lobby_arcade_bulk.md           # PR-A + PR-B — shipped
