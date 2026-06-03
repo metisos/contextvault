@@ -65,9 +65,7 @@ export async function makeStorageProvider(events: EventBus): Promise<MakeProvide
     await client.connect();
     const db = client.db(dbName);
 
-    const blobs: BlobBackend = new FilesystemBlobBackend(
-      process.env.RCOM_BLOB_ROOT ?? join(homedir(), ".contextvault", "blobs"),
-    );
+    const blobs: BlobBackend = await makeBlobBackend();
 
     const provider = new MongoStorageProvider({ db, blobs, events });
     await provider.init();
@@ -75,4 +73,33 @@ export async function makeStorageProvider(events: EventBus): Promise<MakeProvide
   }
 
   throw new Error(`unknown STORAGE_PROVIDER: ${kind}`);
+}
+
+// Blob backend for the Mongo path. Filesystem by default (local self-host);
+// opt into GCS for horizontal scale. The GCS SDK is dynamically imported so the
+// default path never loads it.
+//
+// Env:
+//   RCOM_BLOB_BACKEND=gcs            — switch to GCS (default: filesystem)
+//   RCOM_GCS_BUCKET=<bucket>         — required when backend=gcs
+//   RCOM_GCS_KEY_PREFIX=<prefix/>    — optional object-key prefix
+async function makeBlobBackend(): Promise<BlobBackend> {
+  if ((process.env.RCOM_BLOB_BACKEND ?? "filesystem").toLowerCase() === "gcs") {
+    const bucket = process.env.RCOM_GCS_BUCKET;
+    if (!bucket) throw new Error("RCOM_GCS_BUCKET is required when RCOM_BLOB_BACKEND=gcs");
+    const { GcsBlobBackend } = await import("./mongo/gcs_blob_backend.js");
+    const blobs = new GcsBlobBackend({
+      bucket,
+      projectId: process.env.GCP_PROJECT_ID,
+      keyPrefix: process.env.RCOM_GCS_KEY_PREFIX,
+    });
+    const h = await blobs.health();
+    if (!h.ok) throw new Error(`GCS blob backend unhealthy: ${h.error}`);
+    return blobs;
+  }
+  const blobs = new FilesystemBlobBackend(
+    process.env.RCOM_BLOB_ROOT ?? join(homedir(), ".contextvault", "blobs"),
+  );
+  await blobs.init?.();
+  return blobs;
 }
