@@ -133,7 +133,7 @@ export async function uscQueryMongo(
         if (!includeAspatial) continue;   // null-spatial primitives excluded by default
         spatialFactor = 1.0;              // included aspatial: don't penalize
       } else {
-        ds_m = euclidean(q.spatial.s_q, row.usc.spatial.s);
+        ds_m = spatialDistanceMeters(q.spatial.s_q, row.usc.spatial.s, row.usc.spatial.frame);
         const sigma2 = row.usc.spatial.σs * row.usc.spatial.σs + q.spatial.r_s * q.spatial.r_s;
         spatialFactor = Math.exp(-(ds_m * ds_m) / (2 * sigma2));
       }
@@ -191,7 +191,46 @@ export async function uscQueryMongo(
   return scored.slice(0, limit).map((s) => s.hit);
 }
 
+const EARTH_RADIUS_M = 6_371_000;
+
 function euclidean(a: [number, number, number], b: [number, number, number]): number {
   const dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+export function isGeographicFrame(frame: string): boolean {
+  const f = (frame || "").toLowerCase();
+  return f === "wgs84" || f === "geographic" || f === "epsg:4326";
+}
+
+export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const s =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+/**
+ * Distance in METERS between two USC position vectors.
+ *
+ * For geographic frames the vector is [lat_deg, lng_deg, alt_m]. Treating that
+ * as a Euclidean vector compares degrees against meters (σs / r_s are meters),
+ * which collapses every spatial factor toward 1.0 and makes spatial ranking
+ * meaningless. Use great-circle distance + altitude delta instead. Non-geographic
+ * frames (campus / logical) are already metric → plain Euclidean.
+ */
+export function spatialDistanceMeters(
+  a: [number, number, number],
+  b: [number, number, number],
+  frame: string,
+): number {
+  if (isGeographicFrame(frame)) {
+    const horiz = haversineMeters(a[0], a[1], b[0], b[1]);
+    const dz = (a[2] ?? 0) - (b[2] ?? 0); // altitude already in meters
+    return Math.sqrt(horiz * horiz + dz * dz);
+  }
+  return euclidean(a, b);
 }
