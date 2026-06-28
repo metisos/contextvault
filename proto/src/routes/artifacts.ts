@@ -55,7 +55,7 @@ export function artifactsRouter(opts: {
     }
     if (rejectIfWrongOrg(req, res, uri)) return;
 
-    const decision = await req.storage.can(orgId, actorId, uri, "write");
+    const decision = await req.storage.can(orgId, actorId, uri, "create");
     if (!decision.allowed) return forbidden(res, decision.reason);
 
     if (await req.storage.artifactExists(orgId, uri)) {
@@ -213,12 +213,28 @@ export function artifactsRouter(opts: {
     if (content == null) return badRequest(res, "content required");
     if (rejectIfWrongOrg(req, res, uri)) return;
 
-    const decision = await req.storage.can(orgId, actorId, uri, "write");
-    if (!decision.allowed) return forbidden(res, decision.reason);
+    // Update policy. "update_any" lets you revise any artifact; "update_own"
+    // only artifacts you created. Humans hold a broad "write" grant (⊇ both);
+    // external agents default to create + update_own, so they may revise only
+    // their own work — never a human's (or another agent's) document.
+    const canAny = (await req.storage.can(orgId, actorId, uri, "update_any")).allowed;
+    const canOwn = canAny || (await req.storage.can(orgId, actorId, uri, "update_own")).allowed;
+    if (!canAny && !canOwn) return forbidden(res, "no write grant for this artifact");
 
     const art = await req.storage.getArtifact(orgId, uri);
     if (!art) return notFound(res);
     if (art.deleted_at) return conflict(res, "artifact soft-deleted", { uri });
+
+    if (!canAny) {
+      // update_own only: the caller must be the artifact's creator (v1 author).
+      const creator = await req.storage.getArtifactCreator(orgId, uri);
+      if (creator !== actorId) {
+        return forbidden(
+          res,
+          "you may only revise documents you created — agents cannot edit others' documents",
+        );
+      }
+    }
 
     // Optimistic concurrency: If-Match: <head_version>.
     const ifMatch = req.header("if-match");
@@ -273,7 +289,7 @@ export function artifactsRouter(opts: {
     if (!uri) return badRequest(res, "uri required");
     if (rejectIfWrongOrg(req, res, uri)) return;
 
-    const decision = await req.storage.can(orgId, actorId, uri, "write");
+    const decision = await req.storage.can(orgId, actorId, uri, "delete");
     if (!decision.allowed) return forbidden(res, decision.reason);
 
     const art = await req.storage.getArtifact(orgId, uri);
@@ -453,9 +469,9 @@ export function artifactsRouter(opts: {
     if (from_uri === to_uri) return badRequest(res, "from_uri == to_uri");
     if (rejectIfWrongOrg(req, res, from_uri, to_uri)) return;
 
-    const dF = await req.storage.can(orgId, actorId, from_uri, "write");
+    const dF = await req.storage.can(orgId, actorId, from_uri, "move");
     if (!dF.allowed) return forbidden(res, `from: ${dF.reason}`);
-    const dT = await req.storage.can(orgId, actorId, to_uri, "write");
+    const dT = await req.storage.can(orgId, actorId, to_uri, "move");
     if (!dT.allowed) return forbidden(res, `to: ${dT.reason}`);
 
     const src = await req.storage.getArtifact(orgId, from_uri);

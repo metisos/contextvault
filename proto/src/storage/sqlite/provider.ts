@@ -397,6 +397,14 @@ export class SqliteStorageProvider implements StorageProvider {
     return hydrateVersionRow(row, workspaceId);
   }
 
+  async getArtifactCreator(workspaceId: string, uri: string): Promise<string | null> {
+    assertWorkspaceUri(workspaceId, uri);
+    const row = this.db
+      .prepare("SELECT author_id FROM versions WHERE uri = ? AND version = 1")
+      .get(uri) as { author_id: string } | undefined;
+    return row?.author_id ?? null;
+  }
+
   async listVersions(workspaceId: string, uri: string): Promise<VersionRecord[]> {
     assertWorkspaceUri(workspaceId, uri);
     const rows = this.db
@@ -601,6 +609,26 @@ export class SqliteStorageProvider implements StorageProvider {
          VALUES (?, ?, ?, ?)`,
       )
       .run(actorId, pattern, ops.join(","), nowIso());
+  }
+
+  async replaceActorGrants(
+    _workspaceId: string,
+    actorId: string,
+    grants: Array<{ pattern: string; ops: Operation[] }>,
+  ): Promise<void> {
+    const now = nowIso();
+    const del = this.db.prepare("DELETE FROM grants WHERE actor_id = ?");
+    const ins = this.db.prepare(
+      `INSERT INTO grants (actor_id, artifact_pattern, operations, created_at) VALUES (?, ?, ?, ?)`,
+    );
+    const tx = this.db.transaction(() => {
+      del.run(actorId);
+      for (const g of grants) {
+        if (g.ops.length === 0) continue;
+        ins.run(actorId, g.pattern, g.ops.join(","), now);
+      }
+    });
+    tx();
   }
 
   async listGrants(_workspaceId: string, filter?: GrantFilter): Promise<Grant[]> {

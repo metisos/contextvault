@@ -71,8 +71,30 @@ export interface Invite {
 // exactly once at creation time and hashed at rest. Subsequent reads only
 // surface the prefix + metadata.
 export interface ApiKeyGrant {
-  op: "read" | "write";
+  // "read" | "write" are the legacy ops the create form emits; the permissions
+  // editor also persists granular ops. A bare "write" is downgraded by the
+  // daemon to create + revise-own for agents.
+  op: "read" | "write" | "create" | "update_own" | "update_any" | "delete" | "move";
   pattern: string;
+}
+
+/** Toggleable agent capabilities surfaced by the permissions editor. */
+export interface AgentCapabilities {
+  read: boolean;
+  create: boolean;
+  update_own: boolean;
+  update_any: boolean;
+  delete: boolean;
+  move: boolean;
+}
+
+/** Response shape of GET/PATCH /agent-permissions/:actorId. */
+export interface AgentPermissions {
+  actor_id: string;
+  name: string;
+  actor_type: string;
+  pattern: string;
+  capabilities: AgentCapabilities;
 }
 
 /** Where this key was minted. Lets the admin UI group connections by app and

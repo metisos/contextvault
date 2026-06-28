@@ -1,6 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { minimatch } from "minimatch";
 import type { Operation } from "./types.js";
+import { grantSatisfies } from "./permissions_policy.js";
 
 export interface AuthCtx {
   db: Database;
@@ -36,8 +37,8 @@ export function can(
   for (const g of grants) {
     const pattern = g.artifact_pattern;
     if (!uriMatches(pattern, uri)) continue;
-    const ops = g.operations.split(",").map((s) => s.trim()) as Operation[];
-    if (ops.includes("admin") || ops.includes(op)) {
+    const ops = g.operations.split(",").map((s) => s.trim());
+    if (grantSatisfies(ops, op)) {
       return { allowed: true, reason: `matched grant ${g.id}`, grant_id: g.id };
     }
   }

@@ -50,6 +50,13 @@ export interface Actor {
 export type Operation =
   | "read"
   | "write"
+  // Granular artifact write-family ops (a broad "write" grant is a superset of
+  // all of them — see proto/src/permissions_policy.ts).
+  | "create"
+  | "update_own"
+  | "update_any"
+  | "delete"
+  | "move"
   | "suggest"
   | "approve"
   | "admin"

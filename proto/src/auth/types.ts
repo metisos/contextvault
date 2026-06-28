@@ -28,3 +28,24 @@ export interface AuthProvider {
    */
   verifyToken(bearer: string | undefined | null): Promise<AuthIdentity | null>;
 }
+
+// ── API-key result shapes (shared by the local SQLite store and the cloud
+//    Firestore store) ───────────────────────────────────────────────────────
+// Kept in core (not in apikey.ts) so the core auth middleware AND the cloud
+// plugin both reference one definition without the cloud Firestore code leaking
+// into the OSS build.
+
+import type { Operation } from "../types.js";
+
+export interface ApiKeyGrant {
+  op: Operation;
+  pattern: string;
+}
+
+export interface VerifiedApiKey {
+  identity: AuthIdentity;
+  grants: ApiKeyGrant[];
+  keyId: string;
+  displayName: string | null;
+  memberType: "agent" | "operator";
+}
