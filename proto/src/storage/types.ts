@@ -67,6 +67,13 @@ export interface StorageProvider {
   moveArtifact(workspaceId: string, fromUri: string, toUri: string, actorId: string): Promise<void>;
   /** True if a CURRENT (non-deleted) artifact with this URI exists. */
   artifactExists(workspaceId: string, uri: string): Promise<boolean>;
+  /**
+   * The actor_id that created the artifact — the author of version 1. Returns
+   * null if the artifact (or its version 1) does not exist. Used by the write
+   * path to enforce the "update_own" agent policy (agents may revise only docs
+   * they authored).
+   */
+  getArtifactCreator(workspaceId: string, uri: string): Promise<string | null>;
 
   // ─── Versions ────────────────────────────────────────────────────────────
   getVersion(workspaceId: string, uri: string, version: number): Promise<VersionRecord | null>;
@@ -109,6 +116,17 @@ export interface StorageProvider {
   can(workspaceId: string, actorId: string, uri: string, op: Operation): Promise<CanResult>;
   /** Idempotent grant creation — used by org middleware on first member access. */
   ensureGrant(workspaceId: string, actorId: string, pattern: string, ops: Operation[]): Promise<void>;
+  /**
+   * Replace ALL of an actor's grants with the supplied set (atomic). Used by the
+   * api-key grant projection and the permissions editor so that REMOVING a
+   * capability actually takes effect (ensureGrant alone is additive and would
+   * leak revoked ops). Pass an empty array to clear an actor's grants.
+   */
+  replaceActorGrants(
+    workspaceId: string,
+    actorId: string,
+    grants: Array<{ pattern: string; ops: Operation[] }>,
+  ): Promise<void>;
   listGrants(workspaceId: string, filter?: GrantFilter): Promise<Grant[]>;
   /** Create a grant unconditionally (admin route). */
   createGrant(workspaceId: string, grant: Omit<Grant, "id" | "created_at">): Promise<Grant>;

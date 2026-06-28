@@ -1,4 +1,4 @@
-import express from "express";
+import express, { type Router } from "express";
 import type { Database } from "better-sqlite3";
 import { BlobStore } from "./blobstore.js";
 import { EventBus } from "./events.js";
@@ -15,8 +15,9 @@ import { permissionsRouter } from "./routes/permissions.js";
 import { subscriptionsRouter } from "./routes/subscriptions.js";
 import { provenanceRouter } from "./routes/provenance.js";
 import { edgesRouter } from "./routes/edges.js";
-import { chatRouter } from "./routes/chat.js";
 import { workersRouter } from "./routes/workers.js";
+import { agentPermissionsRouter } from "./routes/agent_permissions.js";
+import { localKeysRouter } from "./routes/local_keys.js";
 import { foldersRouter } from "./routes/folders.js";
 import { catalogRouter } from "./routes/catalog.js";
 import { searchRouter } from "./routes/search.js";
@@ -48,6 +49,9 @@ export function makeServer(opts: {
   org: OrgProvider;
   orgConfig?: ServerOrgConfig;
   ui?: ServerUIConfig;
+  /** Optional /chat router — supplied by the cloud plugin (Vertex). Omitted in
+   *  the OSS daemon, where agents use MCP instead of a built-in chat route. */
+  chatRouter?: Router;
 }) {
   const app = express();
   app.use(express.json({ limit: "16mb" }));
@@ -77,7 +81,11 @@ export function makeServer(opts: {
   app.get("/openapi.json", (_req, res) => res.json(openApiSpec));
 
   // Auth + org middleware use req.storage for actor + grant bootstrap.
-  const auth = authMiddleware({ provider: opts.auth });
+  // In local mode, cv_ agent tokens verify against the SQLite api_keys table.
+  const auth = authMiddleware({
+    provider: opts.auth,
+    localApiKeys: (process.env.AUTH_PROVIDER ?? "").toLowerCase() === "local",
+  });
   const org = orgMiddleware({
     provider: opts.org,
     defaultOrgId: opts.orgConfig?.defaultOrgId,
@@ -109,8 +117,10 @@ export function makeServer(opts: {
   app.use("/edges", auth, org, idempotency, edgesRouter(routerOpts));
   app.use("/subscriptions", auth, org, subscriptionsRouter(routerOpts));
   app.use("/provenance", auth, org, provenanceRouter(routerOpts));
-  app.use("/chat", auth, org, chatRouter({ db: routerOpts.db, blobs: routerOpts.blobs, bus: opts.bus }));
+  if (opts.chatRouter) app.use("/chat", auth, org, opts.chatRouter);
   app.use("/folders", auth, org, idempotency, foldersRouter({ db: routerOpts.db, bus: opts.bus }));
+  app.use("/agent-permissions", auth, org, agentPermissionsRouter());
+  app.use("/local-keys", auth, org, localKeysRouter());
 
   const catalogCache = new CatalogCache();
   app.use("/catalog", auth, org, catalogRouter({ db: routerOpts.db, bus: opts.bus, cache: catalogCache }));

@@ -1,0 +1,56 @@
+{
+  "name": "@metisos/contextvault",
+  "version": "0.5.0",
+  "description": "Context Vault — Open Source. Create a local context vault any AI agent can use. Local-first, with optional cloud login and an MCP server.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/metisos/contextvault",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/metisos/contextvault"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "context",
+    "vault",
+    "mcp",
+    "local-first",
+    "rag",
+    "memory"
+  ],
+  "type": "module",
+  "bin": {
+    "cv": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "prepare": "npm run build",
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@inquirer/prompts": "^8.4.3",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "chalk": "^5.3.0",
+    "chokidar": "^4.0.1",
+    "commander": "^12.1.0",
+    "contextvault-client": "^0.6.0",
+    "contextvault-daemon": "^0.2.0",
+    "open": "^11.0.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.4",
+    "tsup": "^8.3.0",
+    "tsx": "^4.19.1",
+    "typescript": "^5.6.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

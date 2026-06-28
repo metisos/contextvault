@@ -14,6 +14,8 @@
 import { auth } from "@/lib/firebase";
 import { CVClient, CVError } from "contextvault-client";
 import type {
+  AgentCapabilities,
+  AgentPermissions,
   ApiKey,
   ApiKeyGrant,
   Artifact,
@@ -118,6 +120,31 @@ async function fetchSelf<T>(
 }
 
 // ---- Daemon-backed endpoints (via CVClient) ----
+
+// ---- Agent permissions (daemon-backed) ----
+export const agentPermissions = {
+  get: (orgId: string, actorId: string) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      return sdk.request<AgentPermissions>({
+        method: "GET",
+        path: `/agent-permissions/${encodeURIComponent(actorId)}`,
+      });
+    }),
+  update: (
+    orgId: string,
+    actorId: string,
+    body: { capabilities: AgentCapabilities; pattern?: string },
+  ) =>
+    runSdk(async () => {
+      const sdk = await getSdkClient(orgId);
+      return sdk.request<AgentPermissions>({
+        method: "PATCH",
+        path: `/agent-permissions/${encodeURIComponent(actorId)}`,
+        body,
+      });
+    }),
+};
 
 export const artifacts = {
   list: (orgId: string, opts: { domain?: string; limit?: number } = {}) =>

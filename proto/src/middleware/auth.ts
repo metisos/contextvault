@@ -1,7 +1,9 @@
 import type { RequestHandler } from "express";
 import type { Database } from "better-sqlite3";
-import type { AuthProvider, AuthIdentity } from "../auth/types.js";
-import { isApiKeyToken, projectGrants, verifyApiKey } from "../auth/apikey.js";
+import type { AuthProvider, AuthIdentity, VerifiedApiKey } from "../auth/types.js";
+import { isApiKeyToken, projectGrants } from "../auth/apikey.js";
+import { verifyLocalApiKey } from "../auth/local_apikeys.js";
+import { loadCloudPlugin } from "../cloud_plugin.js";
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -16,6 +18,11 @@ export interface AuthMiddlewareOpts {
   provider: AuthProvider;
   /** Legacy/optional; auth path now uses req.storage exclusively. */
   db?: Database;
+  /**
+   * Local-vault mode (AUTH_PROVIDER=local): verify cv_ tokens against the
+   * SQLite api_keys table instead of Firestore. Set by server.ts from the env.
+   */
+  localApiKeys?: boolean;
 }
 
 // Verifies the bearer token and populates req.auth. Token prefix forks:
@@ -28,13 +35,26 @@ export interface AuthMiddlewareOpts {
 // Human-actor bootstrap is deferred to the org middleware (which knows the
 // workspace) — actors are workspace-scoped in the multi-tenant model.
 export function authMiddleware(opts: AuthMiddlewareOpts): RequestHandler {
-  const { provider } = opts;
+  const { provider, localApiKeys } = opts;
 
   return async (req, res, next) => {
     const bearer = req.header("authorization");
 
     if (isApiKeyToken(bearer)) {
-      const result = await verifyApiKey(bearer);
+      // Local cv_ tokens verify against SQLite (core). Cloud cv_ tokens verify
+      // against Firestore via the cloud plugin — never reached in OSS local mode.
+      let result: VerifiedApiKey | null;
+      if (localApiKeys) {
+        result = verifyLocalApiKey(bearer);
+      } else {
+        try {
+          const cloud = await loadCloudPlugin();
+          result = cloud.verifyApiKey ? await cloud.verifyApiKey(bearer) : null;
+        } catch {
+          // No cloud plugin installed → treat as an invalid key, not a 500.
+          result = null;
+        }
+      }
       if (!result) {
         res.status(401).json({ error: "unauthorized", reason: "invalid or revoked api key" });
         return;

@@ -2,8 +2,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useDashboard } from "@/contexts/DashboardContext";
-import { ApiError, apiKeys as apiKeysApi } from "@/lib/api";
-import type { ApiKey, ApiKeyGrant } from "@/lib/types";
+import { ApiError, apiKeys as apiKeysApi, agentPermissions } from "@/lib/api";
+import type { AgentCapabilities, ApiKey, ApiKeyGrant } from "@/lib/types";
+
+const CAPABILITY_FIELDS: { key: keyof AgentCapabilities; label: string; hint: string; danger?: boolean }[] = [
+  { key: "read", label: "Read", hint: "View documents in scope" },
+  { key: "create", label: "Create", hint: "Add new documents" },
+  { key: "update_own", label: "Revise own", hint: "Edit documents it created" },
+  { key: "update_any", label: "Revise any", hint: "Edit ANY document, including humans'", danger: true },
+  { key: "delete", label: "Delete", hint: "Soft-delete documents", danger: true },
+  { key: "move", label: "Move", hint: "Move / rename documents", danger: true },
+];
 
 export function ApiKeysTab() {
   const { org } = useDashboard();
@@ -12,6 +21,7 @@ export function ApiKeysTab() {
   const [error, setError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [createdToken, setCreatedToken] = useState<{ key: ApiKey; raw: string } | null>(null);
+  const [permsTarget, setPermsTarget] = useState<ApiKey | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -137,6 +147,15 @@ export function ApiKeysTab() {
                 {k.source === "metisos" ? "MetisOS" : k.source}
               </span>
               <div className="cv-members-actions">
+                {!k.revoked && k.member_type !== "human" && (
+                  <button
+                    className="cv-btn"
+                    onClick={() => setPermsTarget(k)}
+                    style={{ fontSize: 11.5 }}
+                  >
+                    Permissions
+                  </button>
+                )}
                 {!k.revoked && (
                   <button
                     className="cv-btn"
@@ -178,6 +197,146 @@ export function ApiKeysTab() {
           onClose={() => setCreatedToken(null)}
         />
       )}
+
+      {permsTarget && (
+        <PermissionsModal
+          orgId={org.id}
+          apiKey={permsTarget}
+          onClose={() => setPermsTarget(null)}
+          onSaved={() => {
+            setPermsTarget(null);
+            reload();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function PermissionsModal({
+  orgId,
+  apiKey,
+  onClose,
+  onSaved,
+}: {
+  orgId: string;
+  apiKey: ApiKey;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [caps, setCaps] = useState<AgentCapabilities | null>(null);
+  const [pattern, setPattern] = useState<string>(`ctx://${orgId}/**`);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const p = await agentPermissions.get(orgId, apiKey.actor_id);
+        if (!live) return;
+        setCaps(p.capabilities);
+        setPattern(p.pattern);
+      } catch (e: unknown) {
+        if (live) setError(formatErr(e));
+      } finally {
+        if (live) setLoading(false);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [orgId, apiKey.actor_id]);
+
+  function toggle(key: keyof AgentCapabilities) {
+    setCaps((prev) => (prev ? { ...prev, [key]: !prev[key] } : prev));
+  }
+
+  async function onSave() {
+    if (!caps) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await agentPermissions.update(orgId, apiKey.actor_id, { capabilities: caps, pattern });
+      onSaved();
+    } catch (e: unknown) {
+      setError(formatErr(e));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="cv-modal-backdrop" onClick={onClose}>
+      <div className="cv-modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
+        <div className="cv-modal-head">
+          <h2 className="cv-modal-title">Permissions — {apiKey.name}</h2>
+          <button className="cv-detail-close" onClick={onClose}>
+            ×
+          </button>
+        </div>
+        <div className="cv-modal-section">
+          <p style={{ fontSize: 12.5, color: "var(--text-3)", marginTop: 0, lineHeight: 1.55 }}>
+            What <code>{apiKey.actor_id}</code> may do in this workspace. New agents default to
+            create + revise-own — they add documents and edit their own work, but never change
+            documents created by people or other agents.
+          </p>
+          {error && <div className="cv-error">{error}</div>}
+          {loading || !caps ? (
+            <div className="cv-loading">Loading…</div>
+          ) : (
+            <>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 14 }}>
+                {CAPABILITY_FIELDS.map((f) => (
+                  <label
+                    key={f.key}
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 10,
+                      padding: "7px 8px",
+                      borderRadius: 5,
+                      cursor: "pointer",
+                      background: caps[f.key] ? "var(--bg-1)" : "transparent",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={caps[f.key]}
+                      onChange={() => toggle(f.key)}
+                      disabled={saving}
+                      style={{ marginTop: 2 }}
+                    />
+                    <span style={{ minWidth: 0 }}>
+                      <span style={{ fontSize: 13, fontWeight: 500, color: f.danger ? "#b45309" : "var(--text-1)" }}>
+                        {f.label}
+                      </span>
+                      <span style={{ display: "block", fontSize: 11.5, color: "var(--text-4)" }}>{f.hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <div className="cv-form-row">
+                <label className="cv-input-label">Scope</label>
+                <input
+                  className="cv-input mono"
+                  value={pattern}
+                  onChange={(e) => setPattern(e.target.value)}
+                  disabled={saving}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
+                <button className="cv-btn" onClick={onClose} disabled={saving}>
+                  Cancel
+                </button>
+                <button className="cv-btn cv-btn-primary" onClick={onSave} disabled={saving}>
+                  {saving ? "Saving…" : "Save permissions"}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -194,9 +353,13 @@ function CreateApiKeyModal({
   const [name, setName] = useState("");
   const [actorId, setActorId] = useState("");
   const [memberType, setMemberType] = useState<"agent" | "operator">("agent");
-  // Default to a sensible workspace-wide read grant; admins tune from there.
+  // Default to a workspace-wide read + write grant. The daemon downgrades a
+  // bare "write" for agents to create + revise-own, so a new agent can add
+  // documents and revise its own work but not edit others'. Tune per-key later
+  // via the Permissions editor.
   const [grants, setGrants] = useState<ApiKeyGrant[]>([
     { op: "read", pattern: `ctx://${orgId}/**` },
+    { op: "write", pattern: `ctx://${orgId}/**` },
   ]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);

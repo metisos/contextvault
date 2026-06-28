@@ -93,8 +93,8 @@ async function main() {
     db: storageRes.legacyDb,
     blobs: storageRes.legacyBlobs,
     bus,
-    auth: makeAuthProvider(),
-    org: makeOrgProvider(),
+    auth: await makeAuthProvider(),
+    org: await makeOrgProvider(),
   });
   const server: Server = await new Promise((resolve) => {
     const s = app.listen(PORT, () => resolve(s));

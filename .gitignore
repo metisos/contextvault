@@ -18,6 +18,8 @@ node_modules/
 proto/dist/
 proto/web/.next/
 client/dist/
+cli/dist/
+cloud/dist/
 
 # ── Secrets / env ──
 .env
