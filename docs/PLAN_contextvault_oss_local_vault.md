@@ -18,7 +18,7 @@
 
 ## 0. What we're shipping
 
-**Context Vault — Open Source**: an Apache-2.0 CLI (`npm i -g contextvault`, bin `cv`)
+**Context Vault — Open Source**: an Apache-2.0 CLI (`npm i -g @metisos/contextvault`, bin `cv`)
 whose entire pitch is *"create a local context vault any AI agent can use."*
 
 - `cv init` → a real vault on your machine in seconds. No account, no cloud.
@@ -49,7 +49,7 @@ shipped in the OSS daemon**.
 | `contextvault-cloud` | ❌ (private/closed) | new `cloud/` | **Cloud plugin**: `FirebaseAuthProvider`, `FirestoreOrgProvider`, `MongoStorageProvider` (+hybrid/safety/blob backends), Firestore api-keys, Vertex `/chat`, GCS blob. Installed only by the Metis cloud deployment. | — | `contextvault-daemon`, cloud deps |
 
 Dependency edges are linear (no cycle): `contextvault → contextvault-daemon → contextvault-client`,
-and `contextvault-cloud → contextvault-daemon`. `npm i -g contextvault` cleanly pulls the OSS
+and `contextvault-cloud → contextvault-daemon`. `npm i -g @metisos/contextvault` cleanly pulls the OSS
 daemon + SDK; `cv init` finds the daemon via `require.resolve("contextvault-daemon")`.
 
 **The OSS daemon contains no cloud code.** The factory resolves providers by name: built-in

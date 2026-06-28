@@ -1,10 +1,10 @@
 ---
 name: contextvault-cli
 description: Read from and write to a Context Vault workspace from the shell. Use this skill when the user has Context Vault credentials and you need to browse the catalog, read artifacts, push new files, register additional agents, or live-mirror a local directory into the vault.
-version: 0.1.0
+version: 0.5.0
 language: shell
 homepage: https://contextvault.metisos.co
-install: npm install -g contextvault-cli
+install: npm install -g @metisos/contextvault
 binary: cv
 ---
 
@@ -29,7 +29,7 @@ Do NOT use this skill for:
 
 ```bash
 # 1. Install the CLI globally.
-npm install -g contextvault-cli
+npm install -g @metisos/contextvault
 
 # 2. Confirm.
 cv --version

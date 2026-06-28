@@ -1,11 +1,12 @@
 # contextvault-client
 
-Typed SDK and CLI for [Context Vault](https://contextvault.metisos.co) — talk to the daemon from Node, browsers, agents, or the terminal.
+Typed SDK for [Context Vault](https://contextvault.metisos.co) — talk to the daemon from Node, browsers, or agents.
 
 ```
-npm install contextvault-client          # SDK + cv CLI
-npm install -g contextvault-client       # also puts `cv` on PATH
+npm install contextvault-client          # typed SDK for your app/agent
 ```
+
+> The `cv` command-line tool ships separately: `npm i -g @metisos/contextvault`.
 
 ## Two ways to use it
 

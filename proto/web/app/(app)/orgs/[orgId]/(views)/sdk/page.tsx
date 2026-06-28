@@ -78,10 +78,10 @@ export default function SDKPage() {
 
 function CliTab({ orgId }: { orgId: string }) {
   const install = `# Install the CLI globally
-npm install -g contextvault-cli
+npm install -g @metisos/contextvault
 
 # Verify
-cv --version          # 0.1.0
+cv --version          # 0.5.0
 cv --help`;
 
   const login = `# Authorize this device against a workspace.
@@ -728,7 +728,7 @@ docker compose up -d
 open http://localhost:3010
 
 # Or with the CLI (bare-metal, no Docker required):
-npm install -g contextvault-cli
+npm install -g @metisos/contextvault
 cv daemon start --data-dir ./vault-data`;
 
   const snippet = `// Self-host — same API, different base URL. Auth is identical (Firebase

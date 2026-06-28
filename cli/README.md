@@ -4,7 +4,7 @@ Create a **local context vault** any AI agent can use. Local-first, no account
 required. Optional cloud login connects to a hosted Metis workspace.
 
 ```bash
-npm i -g contextvault
+npm i -g @metisos/contextvault
 cv init                      # create a vault on this machine (no cloud, no login)
 cv push ./notes.md notes     # add a document
 cv ls                        # browse it
