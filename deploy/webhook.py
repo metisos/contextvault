@@ -84,6 +84,16 @@ def deploy():
         #    while tsc writes into dist/ — tsc swaps files atomically.
         run(["npm", "ci"], 180, "daemon npm ci", cwd=f"{REPO_DIR}/proto")
         run(["npm", "run", "build"], 120, "daemon build", cwd=f"{REPO_DIR}/proto")
+
+        # 2b. Cloud plugin (contextvault-cloud): the daemon dynamically imports
+        #     it from cloud/dist at runtime (Firebase auth, Firestore orgs, Mongo
+        #     storage, Groq chat). It depends on the daemon (file:../proto), so
+        #     build it AFTER proto and BEFORE the daemon restart so the restarted
+        #     process picks up the fresh plugin. cloud/dist is gitignored, so
+        #     `git reset` above won't touch it — this build is what updates it.
+        run(["npm", "ci"], 240, "cloud npm ci", cwd=f"{REPO_DIR}/cloud")
+        run(["npm", "run", "build"], 120, "cloud build", cwd=f"{REPO_DIR}/cloud")
+
         log("  systemctl restart contextvault-daemon")
         subprocess.run(["systemctl", "restart", "contextvault-daemon"], timeout=120)
 
@@ -107,11 +117,12 @@ def deploy():
         log("  systemctl start contextvault-web")
         subprocess.run(["systemctl", "start", "contextvault-web"], timeout=120)
 
-        # NOTE: the standalone cli/ package was folded into contextvault-client
-        # (see commit f7339a1, "feat(client): fold CLI into contextvault-client,
-        # retire cli/"). The daemon consumes contextvault-client from the npm
-        # registry via proto/package.json — `npm ci` on proto/ above pulls the
-        # published version. No local cli build step is needed on deploy.
+        # NOTE: the repo is now four packages — contextvault-daemon (proto/),
+        # contextvault-cloud (cloud/, private), @metisos/contextvault (cli/), and
+        # contextvault-client (client/). Only proto/ + cloud/ run on this server;
+        # the daemon pulls contextvault-client from the npm registry via
+        # proto/package.json (`npm ci` on proto/ above). The CLI is a published
+        # npm package, not deployed here — no cli build step on deploy.
 
         log("Deploy complete — daemon + web restarted")
     except Exception as e:
