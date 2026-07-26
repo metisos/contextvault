@@ -123,11 +123,29 @@ if (MOUNT && storageRes.legacyDb && storageRes.legacyBlobs) {
   console.log(`[rcom] FUSE mount disabled (SQLite-only feature in v1)`);
 }
 
+// Semantic backfill (V8): embed anything that predates the migration or was
+// written while embedding was off. Runs in the background after boot so the
+// first request never waits on it; the EmbedQueue throttles itself. Guarded by
+// duck-typing so the Mongo provider (cloud plugin) is naturally skipped.
+const maybeBackfill = storageRes.provider as { embedBackfillMissing?: (o?: { log?: boolean }) => Promise<number> };
+if (storageRes.kind === "sqlite" && typeof maybeBackfill.embedBackfillMissing === "function") {
+  setTimeout(() => {
+    maybeBackfill
+      .embedBackfillMissing!({ log: false })
+      .then((n) => {
+        if (n > 0) console.log(`[embed] boot backfill complete — ${n} version(s) embedded`);
+      })
+      .catch((e) => console.warn(`[embed] boot backfill failed: ${(e as Error).message}`));
+  }, 2000).unref();
+}
+
 let shuttingDown = false;
 const shutdown = () => {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log("[rcom] shutting down");
+  const maybeStopEmbed = storageRes.provider as { stopEmbedding?: () => void };
+  maybeStopEmbed.stopEmbedding?.();
   if (stopPeer) stopPeer();
   if (mount) mount.flushAll();
 

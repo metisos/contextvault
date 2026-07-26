@@ -55,11 +55,14 @@ export function resolveDaemonBin(override?: string): string | null {
   // 2. CONTEXTVAULT_DAEMON_BIN env override
   const envBin = process.env.CONTEXTVAULT_DAEMON_BIN;
   if (envBin && existsSync(resolve(envBin))) return resolve(envBin);
-  // 3. the installed contextvault-daemon package (the normal case)
+  // 3. the installed contextvault-daemon package (the normal case).
+  //    Resolve the bare specifier — the daemon's exports map routes "." to
+  //    dist/index.js, which IS the bin. Resolving "contextvault-daemon/
+  //    package.json" fails here: the "./*" export wildcard rewrites it to
+  //    dist/package.json.js (broke every fresh install of 0.5.0).
   try {
     const req = createRequire(import.meta.url);
-    const pkgJson = req.resolve("contextvault-daemon/package.json");
-    const bin = join(dirname(pkgJson), "dist", "index.js");
+    const bin = req.resolve("contextvault-daemon");
     if (existsSync(bin)) return bin;
   } catch {
     /* not installed — fall through to the dev path */

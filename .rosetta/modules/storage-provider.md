@@ -43,7 +43,7 @@ proto/src/middleware/storage.ts   # attaches req.storage + req.storageKind to ev
 
 Every public method of `StorageProvider` (proto/src/storage/types.ts) takes `workspaceId` as its first argument. There are no escape hatches. This is the multi-tenant safeguard — the compiler refuses cross-tenant queries.
 
-Three search modes: `keyword`, `vector`, `hybrid`. The SQLite provider throws `UnsupportedModeError` for `vector`/`hybrid`; the search route degrades hybrid→keyword automatically when storageKind is sqlite. The Mongo provider implements all three.
+Three search modes: `keyword`, `vector`, `hybrid`. **Both providers implement all three** (SQLite since schema V8 / daemon 0.3.0, 2026-07-26). SQLite: async post-commit embedding (`sqlite/semantic.ts` EmbedQueue → `versions.embedding` Float32 BLOB), in-process cosine + RRF via the shared `storage/rrf.ts`, auto-backfill on daemon boot. The provider degrades vector/hybrid→keyword internally when no embed backend is configured; the route consults `supportsVector()` (duck-typed) so the response's `mode` reports what actually ran. `EMBED_BACKEND=test` gives deterministic hash vectors for CI (no model download).
 
 ## Adding a new method
 

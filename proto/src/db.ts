@@ -14,7 +14,25 @@ export function openDb(path: string): Database.Database {
   migrateToV5(db);
   migrateToV6(db);
   migrateToV7(db);
+  migrateToV8(db);
   return db;
+}
+
+// V8: semantic layer for the SQLite path. `embedding` holds a 768-dim
+// L2-normalized Float32Array as little-endian bytes (see storage/sqlite/
+// embedding_blob.ts); `semantic_text` is the exact string that was embedded,
+// used to detect staleness (re-embed when the doc text changes). Both nullable —
+// NULL means "not (yet) embedded" and the doc simply doesn't participate in the
+// vector lane. No index: retrieval is an in-process linear cosine scan, the
+// same deliberate decision as the Mongo path (see ROSETTA Gotchas re: AVS).
+function migrateToV8(db: Database.Database): void {
+  const v = db.pragma("user_version", { simple: true }) as number;
+  if (v >= 8) return;
+  const vcols = db.pragma("table_info(versions)") as Array<{ name: string }>;
+  const vpresent = new Set(vcols.map((c) => c.name));
+  if (!vpresent.has("embedding"))     db.exec(`ALTER TABLE versions ADD COLUMN embedding BLOB`);
+  if (!vpresent.has("semantic_text")) db.exec(`ALTER TABLE versions ADD COLUMN semantic_text TEXT`);
+  db.pragma("user_version = 8");
 }
 
 // V7: USC primitive fields on versions + artifacts.updated_at. Nullable

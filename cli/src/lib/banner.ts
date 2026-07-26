@@ -1,6 +1,6 @@
 import chalk from "chalk";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 
 // ASCII wordmark rendered with Unicode block glyphs. Two-color: copper accent
 // on the letters, muted gray on the rules. Designed for ~80-column terminals.

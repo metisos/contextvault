@@ -121,7 +121,7 @@ async function pushOne(item: PushItem, force: boolean): Promise<"pushed" | "skip
     } catch (e: unknown) {
       if (e instanceof CvError && e.status === 409) {
         if (!force) return "skipped";
-        await call(`/api/cv/artifacts/${encodeURIComponent(item.uri)}`, {
+        await call(`/api/cv/artifacts?uri=${encodeURIComponent(item.uri)}`, {
           method: "PUT",
           body,
         });

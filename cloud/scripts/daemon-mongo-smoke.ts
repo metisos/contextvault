@@ -7,6 +7,7 @@
 // Run: npx tsx scripts/daemon-mongo-smoke.ts
 
 import { config as loadEnv } from "dotenv";
+loadEnv({ path: "../proto/.env.local" });
 loadEnv({ path: ".env.local" });
 
 // Configure providers BEFORE importing makeServer (factory reads env at boot)
@@ -16,11 +17,11 @@ process.env.STORAGE_PROVIDER = "mongo";
 process.env.EMBED_BACKEND = "noop";
 delete process.env.ANTHROPIC_API_KEY; // skip /chat (Anthropic-dependent)
 
-import { EventBus } from "../src/events.js";
-import { makeServer } from "../src/server.js";
-import { makeAuthProvider } from "../src/auth/factory.js";
-import { makeOrgProvider } from "../src/org/factory.js";
-import { makeStorageProvider } from "../src/storage/factory.js";
+import { EventBus } from "contextvault-daemon/events";
+import { makeServer } from "contextvault-daemon/server";
+import { makeAuthProvider } from "contextvault-daemon/auth/factory";
+import { makeOrgProvider } from "contextvault-daemon/org/factory";
+import { makeStorageProvider } from "contextvault-daemon/storage/factory";
 import type { Server } from "node:http";
 import { MongoClient } from "mongodb";
 

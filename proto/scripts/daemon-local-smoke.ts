@@ -20,6 +20,9 @@ const WS = "ws-local-smoke";
 process.env.AUTH_PROVIDER = "local";
 process.env.ORG_PROVIDER = "local";
 process.env.STORAGE_PROVIDER = "sqlite";
+// Deterministic embeddings — exercises the V8 semantic layer without the
+// Nomic model download.
+process.env.EMBED_BACKEND = "test";
 process.env.RCOM_ROOT = ROOT;
 process.env.RCOM_LOCAL_WS = WS;
 // Prove no Firestore reliance: scrub anything that could let firebase-admin init.
@@ -149,6 +152,32 @@ async function main() {
     await step("owner DELETE owner doc ✓", async () => {
       const r = await req("DELETE", `/artifacts?uri=${ownerDoc}`, null);
       assert(r.status === 200 && typeof r.body.deleted_at === "string", `got ${r.status}`);
+    });
+
+    // ── Semantic layer (V8): hybrid search over the local vault ─────────────
+    await step("hybrid search fuses keyword + vector lanes (V8)", async () => {
+      await req("POST", "/artifacts", null, {
+        uri: `ctx://${WS}/docs/pipeline.md`, name: "Pipeline runbook",
+        content: "# Pipeline\nHow the kubernetes deployment pipeline ships to production.",
+        content_type: "text/markdown",
+      });
+      // Post-commit embedding is async — poll until the vector lane sees it.
+      let hit = false;
+      for (let i = 0; i < 40 && !hit; i++) {
+        const r = await req("GET", `/search?q=${encodeURIComponent("kubernetes deployment")}&mode=hybrid`, null);
+        assert(r.status === 200, `got ${r.status}`);
+        assert(r.body.mode === "hybrid", `mode ran as ${r.body.mode}, expected hybrid`);
+        const top = r.body.hits?.[0];
+        hit = top?.uri === `ctx://${WS}/docs/pipeline.md` && top.matched_in.includes("semantic");
+        if (!hit) await new Promise((res) => setTimeout(res, 50));
+      }
+      assert(hit, "hybrid top hit never matched the semantic lane");
+    });
+
+    await step("vector mode ranks by embedding similarity", async () => {
+      const r = await req("GET", `/search?q=${encodeURIComponent("kubernetes deployment")}&mode=vector`, null);
+      assert(r.status === 200 && r.body.mode === "vector", `got ${r.status} mode=${r.body?.mode}`);
+      assert(r.body.hits?.[0]?.uri === `ctx://${WS}/docs/pipeline.md`, "vector lane missed the doc");
     });
 
     // ── Provenance MUST be fully available in local mode ─────────────────────

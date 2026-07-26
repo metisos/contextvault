@@ -220,7 +220,7 @@ async function pushOne(
       await call("/api/cv/artifacts/", { method: "POST", body });
     } catch (e: unknown) {
       if (e instanceof CvError && e.status === 409) {
-        await call(`/api/cv/artifacts/${encodeURIComponent(item.uri)}`, {
+        await call(`/api/cv/artifacts?uri=${encodeURIComponent(item.uri)}`, {
           method: "PUT",
           body,
         });

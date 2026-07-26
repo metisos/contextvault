@@ -4,10 +4,12 @@
 //   nomic   (default) — local Nomic v1.5 via @xenova/transformers
 //   openai  (future)  — text-embedding-3-small projected to 768d
 //   gemini  (future)  — embedding-001 native 768d
+//   test              — deterministic hash vectors; CI/smoke only, no model
 //   noop              — null-embedder for tests; embeds nothing
 
 import type { EmbedProvider } from "./types.js";
 import { NomicEmbedProvider } from "./nomic.js";
+import { TestEmbedProvider } from "./test.js";
 
 let cached: EmbedProvider | null = null;
 
@@ -17,6 +19,9 @@ export function makeEmbedProvider(): EmbedProvider {
   switch (kind) {
     case "nomic":
       cached = new NomicEmbedProvider();
+      return cached;
+    case "test":
+      cached = new TestEmbedProvider();
       return cached;
     case "noop":
       cached = new NoopEmbedProvider();

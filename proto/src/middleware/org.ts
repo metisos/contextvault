@@ -47,6 +47,14 @@ export function orgMiddleware(opts: OrgMiddlewareOpts): RequestHandler {
 
     let orgId = (req.query.org_id as string | undefined) ?? req.header("x-org-id") ?? undefined;
 
+    if (!orgId && req.auth?.kind === "api_key" && req.auth.orgId) {
+      // API keys are minted for exactly one workspace — that binding is the
+      // natural default, so agents don't need X-Org-Id on every request.
+      // (Pre-fix, keyless-header requests fell through to defaultOrgId — the
+      // demo org — and 404'd with org_not_found: ws-demo-acme.)
+      orgId = req.auth.orgId;
+    }
+
     if (!orgId) {
       // Caller didn't pin an org: pick their own first, fall back to defaultOrgId.
       const orgs = await provider.getOrgsForUser(uid);

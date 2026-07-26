@@ -29,7 +29,7 @@ The product framing (deck-ready) is in `docs/MetisOS_OnePager.md` and `docs/Cont
 ## Tech Stack
 
 - **Languages:** Python 3 (autoresearch), TypeScript / Node.js (daemon + web + CLI)
-- **Storage:** **dual backend behind a `StorageProvider` interface** (see `proto/src/storage/`). `STORAGE_PROVIDER=sqlite` (default, self-host) uses content-addressed blobs (SHA-256, sharded by first 2 hex) + SQLite WAL (`ctx.sqlite`) — schema V6: artifacts, versions, edges, actors, grants, provenance, folder_metadata, idempotency_keys, agent_invocations, plus FTS5 (`artifacts_fts`) over name/headline/first_paragraph/content. `STORAGE_PROVIDER=mongo` (cloud / multi-tenant) uses MongoDB (per-workspace `workspace_id` partition on every doc) + a pluggable `BlobBackend` (filesystem today, GCS later) + 768-dim embeddings stored as `number[]` arrays. Mongo path has `$text` BM25 + in-process cosine + RRF hybrid; SQLite path is FTS5-only.
+- **Storage:** **dual backend behind a `StorageProvider` interface** (see `proto/src/storage/`). `STORAGE_PROVIDER=sqlite` (default, self-host) uses content-addressed blobs (SHA-256, sharded by first 2 hex) + SQLite WAL (`ctx.sqlite`) — schema V6: artifacts, versions, edges, actors, grants, provenance, folder_metadata, idempotency_keys, agent_invocations, plus FTS5 (`artifacts_fts`) over name/headline/first_paragraph/content. `STORAGE_PROVIDER=mongo` (cloud / multi-tenant) uses MongoDB (per-workspace `workspace_id` partition on every doc) + a pluggable `BlobBackend` (filesystem today, GCS later) + 768-dim embeddings stored as `number[]` arrays. Mongo path has `$text` BM25 + in-process cosine + RRF hybrid. Since schema V8 (daemon 0.3.0, 2026-07-26) the SQLite path has the same semantic layer: `versions.embedding` (Float32 BLOB, 768-dim) + `semantic_text`, async post-commit embedding via `storage/sqlite/semantic.ts` (EmbedQueue, auto-backfill on boot), and keyword/vector/hybrid modes with shared RRF fusion (`storage/rrf.ts`).
 - **Transport:** FUSE (`mount.ts` via `@cocalc/fuse-native`), Express HTTP, Server-Sent Events for change subscriptions
 - **Sync:** peer-to-peer over HTTP+SSE (`peer.ts` + `sync.ts`), no central server
 - **Web UI:** Next.js 16.2.6 (Turbopack) + React 19, ~1100 lines of `cv-*` CSS in `globals.css`. Browser → Next routes → daemon at `localhost:7777` via the `/api/cv/*` proxy.
@@ -559,6 +559,6 @@ End-to-end implementation across two parts: first the plan + cloud-side scaffold
 ---
 
 <!-- rosetta:version:1.1 -->
-<!-- rosetta:last-updated:2026-05-18 -->
+<!-- rosetta:last-updated:2026-07-26 -->
 <!-- rosetta:session:storage-provider-and-semantic-layer-full-ship -->
 <!-- rosetta:next-review:after the first real customer workload hits the Mongo path (signups via the cloud daemon) — at that point we'll know whether per-tenant blob prefix dedup loss matters, whether catalog cache invalidation needs refinement, and whether the in-process cosine scan stays under 100ms at real workspace sizes -->

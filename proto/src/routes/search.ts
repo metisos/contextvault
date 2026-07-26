@@ -26,13 +26,18 @@ export function searchRouter(_opts: { db: Database }): Router {
     const dept = req.query.dept ? String(req.query.dept) : undefined;
     const doc_kind = req.query.doc_kind ? String(req.query.doc_kind) : undefined;
 
-    // Mongo defaults to hybrid; SQLite defaults to keyword. If user asks for
-    // hybrid on SQLite, gracefully degrade to keyword (better UX than 400).
+    // Mongo defaults to hybrid; SQLite defaults to keyword (no cost surprise —
+    // first hybrid query may lazy-load the embed model). Since V8 the SQLite
+    // provider serves vector/hybrid itself and degrades to keyword internally
+    // only when no embed backend is configured.
     let mode: SearchMode | undefined = requestedMode;
-    if (req.storageKind === "sqlite" && (mode === "hybrid" || mode === "vector")) {
+    if (req.storageKind === "mongo" && !mode) mode = "hybrid";
+    // Keep the reported mode honest: if the provider can't run a vector lane
+    // (no embed backend), degrade here so the response says what actually ran.
+    const supportsVector = (req.storage as { supportsVector?: () => boolean }).supportsVector;
+    if ((mode === "hybrid" || mode === "vector") && supportsVector && !supportsVector.call(req.storage)) {
       mode = "keyword";
     }
-    if (req.storageKind === "mongo" && !mode) mode = "hybrid";
 
     try {
       const hits = await req.storage.search(orgId, {

@@ -13,6 +13,7 @@ const ROOT = mkdtempSync(join(tmpdir(), "cv-sqlite-smoke-"));
 process.env.AUTH_PROVIDER = "test";
 process.env.ORG_PROVIDER = "test";
 process.env.STORAGE_PROVIDER = "sqlite";
+process.env.EMBED_BACKEND = "test";
 process.env.RCOM_ROOT = ROOT;
 delete process.env.ANTHROPIC_API_KEY;
 
@@ -80,8 +81,9 @@ async function main() {
     await expect("GET /artifacts/list", 200, (b) => Array.isArray(b.artifacts), "GET", "/artifacts/list");
     await expect("GET /catalog", 200, (b) => typeof b.artifact_count === "number", "GET", "/catalog");
     await expect("GET /search keyword", 200, (b) => Array.isArray(b.hits), "GET", "/search?q=sqlite&mode=keyword");
-    // hybrid degrades to keyword on sqlite (route fallback)
-    await expect("GET /search hybrid→keyword degradation", 200, (b) => b.mode === "keyword", "GET", "/search?q=sqlite&mode=hybrid");
+    // V8: hybrid is a first-class SQLite mode now (test embed backend in this
+    // smoke). Degradation to keyword only happens with no embed backend.
+    await expect("GET /search hybrid (V8 semantic)", 200, (b) => b.mode === "hybrid" && Array.isArray(b.hits), "GET", "/search?q=sqlite&mode=hybrid");
     await expect("GET /provenance", 200, (b) => Array.isArray(b.provenance), "GET", "/provenance");
     await expect("DELETE /artifacts", 200, (b) => typeof b.deleted_at === "string", "DELETE", `/artifacts?uri=ctx://${WS}/eng/doc.md`);
   } finally {

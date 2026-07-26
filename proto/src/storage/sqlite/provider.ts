@@ -54,7 +54,9 @@ import type {
   InvocationEnd,
 } from "../types.js";
 import { UnsupportedModeError } from "../types.js";
-import { cosine } from "../../embed/types.js";
+import { cosine, type EmbedProvider } from "../../embed/types.js";
+import { EmbedQueue, blobToVec } from "./semantic.js";
+import { rrfFuse } from "../rrf.js";
 import type {
   Edge,
   Grant,
@@ -140,17 +142,45 @@ export interface SqliteStorageProviderOpts {
   db: Database;
   blobs: BlobStore;
   events: EventBus;
+  /** Optional semantic layer (V8). Omit (or pass the noop backend's output as
+   *  null) and the provider is keyword-only — vector/hybrid degrade to FTS5. */
+  embedder?: EmbedProvider | null;
 }
 
 export class SqliteStorageProvider implements StorageProvider {
   private readonly db: Database;
   private readonly blobs: BlobStore;
   private readonly events: EventBus;
+  private readonly embedder: EmbedProvider | null;
+  private readonly embedQueue: EmbedQueue | null;
+  private warnedVectorFallback = false;
 
   constructor(opts: SqliteStorageProviderOpts) {
     this.db = opts.db;
     this.blobs = opts.blobs;
     this.events = opts.events;
+    // The noop backend emits zero vectors — persisting those would poison the
+    // vector lane (every cosine 0), so treat it the same as "no embedder".
+    this.embedder = opts.embedder && opts.embedder.model_id !== "noop" ? opts.embedder : null;
+    this.embedQueue = this.embedder ? new EmbedQueue(this.db, this.embedder) : null;
+  }
+
+  /** On-boot backfill hook (see index.ts) — embeds every version that predates
+   *  V8 or was written while embedding was disabled. Resolves when done. */
+  async embedBackfillMissing(opts?: { log?: boolean }): Promise<number> {
+    if (!this.embedQueue) return 0;
+    return this.embedQueue.backfillMissing({ log: opts?.log });
+  }
+
+  /** Stop background embedding (daemon shutdown). */
+  stopEmbedding(): void {
+    this.embedQueue?.stop();
+  }
+
+  /** True when a vector lane can actually run (routes/search.ts consults this
+   *  so the response's `mode` reflects what really executed). */
+  supportsVector(): boolean {
+    return this.embedder !== null;
   }
 
   // ─── Lifecycle ──────────────────────────────────────────────────────────
@@ -311,6 +341,10 @@ export class SqliteStorageProvider implements StorageProvider {
     });
 
     tx();
+
+    // Semantic layer: embed AFTER the transaction, off the write path. A
+    // failed/slow model never blocks or fails a write.
+    this.embedQueue?.enqueue(write.uri, newVersion);
 
     // Emit event AFTER the transaction
     const event: ChangeEvent = write.customEvent
@@ -699,18 +733,92 @@ export class SqliteStorageProvider implements StorageProvider {
   }
 
   // ─── Search ─────────────────────────────────────────────────────────────
+  //
+  // Three modes since V8 (mirrors the Mongo path's retrieval model):
+  //   keyword — FTS5 BM25 (unchanged, the default)
+  //   vector  — query embedding vs in-process cosine over versions.embedding
+  //   hybrid  — RRF (k=60) fusion of both lanes
+  // Permission filter is applied AFTER lane ranking/fusion, same as Mongo.
+  // No embedder configured → vector/hybrid degrade to keyword with one warn.
   async search(workspaceId: string, opts: SearchOpts): Promise<SearchHit[]> {
-    const mode = opts.mode ?? "keyword";
-    if (mode === "vector" || mode === "hybrid") {
-      throw new UnsupportedModeError(mode, "SqliteStorageProvider");
+    let mode = opts.mode ?? "keyword";
+    if ((mode === "vector" || mode === "hybrid") && !this.embedder) {
+      if (!this.warnedVectorFallback) {
+        this.warnedVectorFallback = true;
+        console.warn(
+          `[search] '${mode}' requested but no embed backend is configured — falling back to keyword (set EMBED_BACKEND=nomic to enable)`,
+        );
+      }
+      mode = "keyword";
     }
-    // Reuse the existing FTS5 logic from routes/search.ts inline.
-    const limit = Math.max(1, Math.min(opts.limit ?? 10, 50));
-    const orgPrefix = `ctx://${workspaceId}/`;
-    const terms = opts.query.split(/\s+/).filter(Boolean).map((t) => `"${t.replace(/"/g, '""')}"`);
-    const ftsQuery = terms.join(" AND ");
 
-    const hits = this.db
+    const limit = Math.max(1, Math.min(opts.limit ?? 10, 50));
+    // Over-fetch per lane: the post-fusion permission/dept/doc_kind filters
+    // can only shrink the list.
+    const laneLimit = limit * 3;
+
+    const keywordLane = mode !== "vector" ? this.runKeywordLane(workspaceId, opts.query, laneLimit) : [];
+    const vectorLane = mode !== "keyword" ? await this.runVectorLane(workspaceId, opts.query, laneLimit) : [];
+
+    let ranked: Array<{ uri: string; score: number }>;
+    if (mode === "keyword") {
+      ranked = keywordLane;
+    } else if (mode === "vector") {
+      ranked = vectorLane;
+    } else {
+      ranked = rrfFuse([keywordLane.map((h) => h.uri), vectorLane.map((h) => h.uri)]).map(
+        ([uri, score]) => ({ uri, score }),
+      );
+    }
+
+    const keywordByUri = new Map(keywordLane.map((h) => [h.uri, h]));
+    const vectorUris = new Set(vectorLane.map((h) => h.uri));
+
+    const out: SearchHit[] = [];
+    for (const h of ranked) {
+      const okRes = await this.can(workspaceId, opts.actorId, h.uri, "read");
+      if (!okRes.allowed) continue;
+      const parsed = parseUri(h.uri);
+      if (opts.dept && parsed.domain !== opts.dept) continue;
+      const meta = this.db
+        .prepare(
+          `SELECT a.name, v.doc_kind, v.headline, v.first_paragraph FROM versions v
+           JOIN artifacts a ON a.uri = v.uri AND a.head_version = v.version
+           WHERE a.uri = ?`,
+        )
+        .get(h.uri) as
+        | { name: string; doc_kind: string | null; headline: string | null; first_paragraph: string | null }
+        | undefined;
+      if (!meta) continue;
+      if (opts.doc_kind && meta.doc_kind !== opts.doc_kind) continue;
+      const kw = keywordByUri.get(h.uri);
+      const matched_in: string[] = [];
+      if (kw) matched_in.push("content");
+      if (vectorUris.has(h.uri)) matched_in.push("semantic");
+      out.push({
+        uri: h.uri,
+        name: meta.name,
+        snippet: (kw?.snippet || meta.first_paragraph || meta.headline || meta.name).slice(0, 200),
+        score: h.score,
+        matched_in,
+        doc_kind: meta.doc_kind,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  /** FTS5 BM25 lane. Returns best-first {uri, score, snippet}. */
+  private runKeywordLane(
+    workspaceId: string,
+    query: string,
+    laneLimit: number,
+  ): Array<{ uri: string; score: number; snippet: string }> {
+    const orgPrefix = `ctx://${workspaceId}/`;
+    const terms = query.split(/\s+/).filter(Boolean).map((t) => `"${t.replace(/"/g, '""')}"`);
+    if (terms.length === 0) return [];
+    const ftsQuery = terms.join(" AND ");
+    const rows = this.db
       .prepare(
         `SELECT uri, name, headline, first_paragraph, content,
                 -bm25(artifacts_fts, 0.0, 4.0, 3.0, 2.0, 1.0) AS score
@@ -719,35 +827,43 @@ export class SqliteStorageProvider implements StorageProvider {
          ORDER BY score DESC
          LIMIT ?`,
       )
-      .all(ftsQuery, orgPrefix + "%", limit * 3) as Array<{
+      .all(ftsQuery, orgPrefix + "%", laneLimit) as Array<{
         uri: string; name: string; headline: string; first_paragraph: string; content: string; score: number;
       }>;
+    return rows.map((h) => ({
+      uri: h.uri,
+      score: h.score,
+      snippet: (h.content || h.first_paragraph || h.headline || h.name).slice(0, 200),
+    }));
+  }
 
-    const out: SearchHit[] = [];
-    for (const h of hits) {
-      const okRes = await this.can(workspaceId, opts.actorId, h.uri, "read");
-      if (!okRes.allowed) continue;
-      const parsed = parseUri(h.uri);
-      if (opts.dept && parsed.domain !== opts.dept) continue;
-      const meta = this.db
-        .prepare(
-          `SELECT v.doc_kind FROM versions v
-           JOIN artifacts a ON a.uri = v.uri AND a.head_version = v.version
-           WHERE a.uri = ?`,
-        )
-        .get(h.uri) as { doc_kind: string | null } | undefined;
-      if (opts.doc_kind && meta?.doc_kind !== opts.doc_kind) continue;
-      out.push({
-        uri: h.uri,
-        name: h.name,
-        snippet: (h.content || h.first_paragraph || h.headline || h.name).slice(0, 200),
-        score: h.score,
-        matched_in: ["content"],
-        doc_kind: meta?.doc_kind ?? null,
-      });
-      if (out.length >= limit) break;
+  /** In-process cosine lane over head-version embeddings. Best-first {uri, score}. */
+  private async runVectorLane(
+    workspaceId: string,
+    query: string,
+    laneLimit: number,
+  ): Promise<Array<{ uri: string; score: number }>> {
+    if (!this.embedder) return [];
+    let queryEmb: number[];
+    try {
+      [queryEmb] = await this.embedder.embed([query], "query");
+    } catch (e) {
+      console.warn(`[search] query embed failed — vector lane skipped: ${(e as Error).message}`);
+      return [];
     }
-    return out;
+    const orgPrefix = `ctx://${workspaceId}/`;
+    // Head versions only, deleted excluded, workspace-scoped. Linear scan is
+    // the deliberate design (same as the Mongo path): sub-100ms to ~100k docs.
+    const rows = this.db
+      .prepare(
+        `SELECT v.uri, v.embedding FROM versions v
+         JOIN artifacts a ON a.uri = v.uri AND a.head_version = v.version
+         WHERE a.deleted_at IS NULL AND v.embedding IS NOT NULL AND v.uri LIKE ?`,
+      )
+      .all(orgPrefix + "%") as Array<{ uri: string; embedding: Buffer }>;
+    const scored = rows.map((r) => ({ uri: r.uri, score: cosine(queryEmb, blobToVec(r.embedding)) }));
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, laneLimit);
   }
 
   async uscQuery(workspaceId: string, q: UscQuery): Promise<UscHit[]> {

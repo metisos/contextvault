@@ -167,7 +167,7 @@ export async function agentRegisterCommand(
       : `${getApiBaseForExample()}/api/cv/catalog`;
   console.log(
     chalk.cyan(
-      `  curl ${example} \\\n    -H "Authorization: Bearer $(cat ${outPath})"`,
+      `  curl ${example} \\\n    -H "Authorization: Bearer $(cat ${outPath})" \\\n    -H "X-Org-Id: ${auth.orgId}"`,
     ),
   );
 }

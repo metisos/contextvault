@@ -27,8 +27,11 @@ interface PushOpts {
   uscSourceUri?: string;
 }
 
+// POST returns {artifact, version, ...}; PUT returns {uri, version, ...} with
+// no artifact object. version.content_bytes is the byte count in both.
 interface CreateResponse {
-  artifact: { uri: string; head_version: number; byte_count: number };
+  artifact?: { uri: string; head_version: number };
+  version: { version: number; content_bytes: number };
 }
 
 const TEXT_EXTS = new Set([
@@ -156,7 +159,7 @@ export async function pushCommand(
     console.log(
       chalk.green("✓") +
         ` ${chalk.bold(uri)} ` +
-        chalk.gray(`v${r.artifact.head_version}, ${r.artifact.byte_count} bytes`),
+        chalk.gray(`v${r.version.version}, ${r.version.content_bytes} bytes`),
     );
   } catch (e: unknown) {
     if (e instanceof CvError && e.status === 409) {
@@ -166,16 +169,17 @@ export async function pushCommand(
         );
         process.exit(1);
       }
-      // Force: PUT to artifacts/<uri> to create a new version
+      // Force: PUT with ?uri= to create a new version (the daemon has no
+      // path-param artifact route).
       try {
         const r = await call<CreateResponse>(
-          `/api/cv/artifacts/${encodeURIComponent(uri)}`,
+          `/api/cv/artifacts?uri=${encodeURIComponent(uri)}`,
           { method: "PUT", body },
         );
         console.log(
           chalk.green("✓") +
             ` ${chalk.bold(uri)} ` +
-            chalk.gray(`v${r.artifact.head_version}, ${r.artifact.byte_count} bytes (new version)`),
+            chalk.gray(`v${r.version.version}, ${r.version.content_bytes} bytes (new version)`),
         );
         return;
       } catch (e2: unknown) {

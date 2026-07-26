@@ -21,6 +21,7 @@ import { SqliteStorageProvider } from "./sqlite/provider.js";
 import { openDb } from "../db.js";
 import { BlobStore } from "../blobstore.js";
 import { EventBus } from "../events.js";
+import { makeEmbedProvider } from "../embed/factory.js";
 import { loadCloudPlugin, type Closable } from "../cloud_plugin.js";
 
 import type Database from "better-sqlite3";
@@ -49,7 +50,16 @@ export async function makeStorageProvider(events: EventBus): Promise<MakeProvide
     const root = process.env.RCOM_ROOT ?? join(homedir(), ".contextvault");
     const db = openDb(join(root, "ctx.sqlite"));
     const blobs = new BlobStore(join(root, "blobs"));
-    const provider = new SqliteStorageProvider({ db, blobs, events });
+    // Semantic layer (V8): default nomic — the model lazy-loads on first
+    // embed, so a vault that never writes never pays for it. noop opts out
+    // (the provider treats noop as "no embedder" and stays keyword-only).
+    let embedder = null;
+    try {
+      embedder = makeEmbedProvider();
+    } catch (e) {
+      console.warn(`[storage] embed backend unavailable — keyword-only search: ${(e as Error).message}`);
+    }
+    const provider = new SqliteStorageProvider({ db, blobs, events, embedder });
     await provider.init();
     return { provider, kind: "sqlite", mongoClient: null, legacyDb: db, legacyBlobs: blobs };
   }

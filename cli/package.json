@@ -1,6 +1,6 @@
 {
   "name": "@metisos/contextvault",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Context Vault — Open Source. Create a local context vault any AI agent can use. Local-first, with optional cloud login and an MCP server.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/metisos/contextvault",
@@ -40,7 +40,7 @@
     "chokidar": "^4.0.1",
     "commander": "^12.1.0",
     "contextvault-client": "^0.6.0",
-    "contextvault-daemon": "^0.2.0",
+    "contextvault-daemon": "^0.3.0",
     "open": "^11.0.0",
     "zod": "^3.25.76"
   },
