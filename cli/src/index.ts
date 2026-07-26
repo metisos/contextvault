@@ -28,7 +28,7 @@ const program = new Command();
 program
   .name("cv")
   .description("Context Vault CLI — local or cloud, human or agent friendly.")
-  .version("0.6.0")
+  .version("0.6.1")
   .option("--json", "machine-readable JSON output (agent mode)")
   .option("--quiet", "suppress banners, colors, and prompts")
   .showSuggestionAfterError(true);

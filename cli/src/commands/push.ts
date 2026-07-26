@@ -27,11 +27,10 @@ interface PushOpts {
   uscSourceUri?: string;
 }
 
-// POST returns {artifact, version, ...}; PUT returns {uri, version, ...} with
-// no artifact object. version.content_bytes is the byte count in both.
+// Both POST and PUT return `version` as a plain NUMBER (WriteResult.version).
+// Byte count is not in the response — we know it locally from the file we read.
 interface CreateResponse {
-  artifact?: { uri: string; head_version: number };
-  version: { version: number; content_bytes: number };
+  version: number;
 }
 
 const TEXT_EXTS = new Set([
@@ -159,7 +158,7 @@ export async function pushCommand(
     console.log(
       chalk.green("✓") +
         ` ${chalk.bold(uri)} ` +
-        chalk.gray(`v${r.version.version}, ${r.version.content_bytes} bytes`),
+        chalk.gray(`v${r.version}, ${buf.length} bytes`),
     );
   } catch (e: unknown) {
     if (e instanceof CvError && e.status === 409) {
@@ -179,7 +178,7 @@ export async function pushCommand(
         console.log(
           chalk.green("✓") +
             ` ${chalk.bold(uri)} ` +
-            chalk.gray(`v${r.version.version}, ${r.version.content_bytes} bytes (new version)`),
+            chalk.gray(`v${r.version}, ${buf.length} bytes (new version)`),
         );
         return;
       } catch (e2: unknown) {

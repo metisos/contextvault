@@ -26,7 +26,7 @@ export async function mcpCommand(): Promise<void> {
   const where = cred.kind === "local" ? `local vault (${cred.daemon_base})` : `workspace ${cred.org_id}`;
   process.stderr.write(`[cv mcp] serving ${where} over stdio\n`);
 
-  const server = new McpServer({ name: "contextvault", version: "0.6.0" });
+  const server = new McpServer({ name: "contextvault", version: "0.6.1" });
 
   server.tool(
     "vault_search",

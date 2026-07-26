@@ -62,7 +62,9 @@ ok
 step "cv push creates a doc (byte count present, 0.5.0 cosmetic)"
 echo "# Kubernetes deployment pipeline runbook" > "$WORK/doc.md"
 OUT=$("$CV" push "$WORK/doc.md" notes --quiet)
-echo "$OUT" | grep -q "bytes" && ! echo "$OUT" | grep -q "undefined"
+echo "$OUT" | grep -q "bytes"
+# NB: a bare `! grep` is exempt from set -e — use an if so this actually gates.
+if echo "$OUT" | grep -q "undefined"; then echo "push printed 'undefined': $OUT"; exit 1; fi
 ok
 
 step "cv cat reads it back (0.5.0 bug #2)"
